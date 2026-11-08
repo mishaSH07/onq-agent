@@ -1,0 +1,90 @@
+import asyncio
+import json
+from datetime import datetime,timezone
+from .store import now
+from .browser import Browsers,SignInNeeded,ActionNeeded
+from .collector import Collector
+from .publisher import Publisher
+from .scheduling import next_run
+from .bundles import build
+
+class Service:
+    def __init__(self,store):
+        self.store=store; self.browsers=Browsers(store); self.collector=Collector(store,self.browsers)
+        self.publisher=Publisher(store,self.browsers); self.lock=asyncio.Lock(); self.task=None; self.scheduler=None; self.active=None
+
+    def start(self,cids=None,mode='sync'):
+        if self.task and not self.task.done(): raise ActionNeeded('A run is already in progress. Please wait for it to finish.')
+        if self.lock.locked(): raise ActionNeeded('The browser is busy; try again shortly.')
+        self.task=asyncio.create_task(self.run(cids,mode))
+
+    async def run(self,cids,mode):
+        async with self.lock:
+            courses=[c for c in self.store.courses() if (c['id'] in cids if cids is not None else c['enabled'])]
+            if mode=='discover':
+                rid=self.store.start_run(None,'discover'); self.active={'stage':'Discovering courses'}
+                try:
+                    count=await self.collector.discover(); self.store.finish_run(rid,'success',f'Checked {count} enrollments.')
+                except Exception as e: self.store.finish_run(rid,'action-needed',str(e)[:500])
+                finally: self.active=None
+                return
+            for c in courses:
+                rid=self.store.start_run(c['id'],mode); self.active={'course':c['name'],'stage':mode}
+                changed=0; problems=[]; local_ok=False
+                try:
+                    if mode=='verify':
+                        await self.publisher.verify(c)
+                        self.store.finish_run(rid,'success','Cloud upload and replacement verified; test files removed.')
+                        continue
+                    if mode=='sync':
+                        self.store.update_course(c['id'],local_status='Collecting')
+                        changed,problems=await self.collector.collect(c)
+                    if mode in ('sync','build'):
+                        self.active={'course':c['name'],'stage':'Building bundles'}
+                        release,_=await asyncio.to_thread(build,self.store,c)
+                        local_ok=True
+                        self.store.update_course(c['id'],last_check=now(),new_count=changed,
+                            local_status='Updated with coverage notes' if problems else 'Up to date',cloud_status='Pending upload')
+                    else: release=self.store.latest(c['id'])
+                    if not release: raise ActionNeeded('Collect or import materials before publishing.')
+                    if mode!='build':
+                        self.active={'course':c['name'],'stage':'Publishing'}
+                        await self.publisher.publish(c,release)
+                        self.store.update_course(c['id'],cloud_status='Up to date')
+                    self.store.finish_run(rid,'partial' if problems else 'success',f'{changed} new or revised originals.'+(' Coverage notes: '+', '.join(problems) if problems else ''),changed)
+                except (SignInNeeded,ActionNeeded) as e:
+                    status='Sign-in needed' if isinstance(e,SignInNeeded) else 'Action needed'
+                    field='cloud_status' if local_ok or mode in ('publish','verify') else 'local_status'
+                    self.store.update_course(c['id'],**{field:status})
+                    self.store.finish_run(rid,'action-needed',str(e),changed)
+                except Exception as e:
+                    field='cloud_status' if local_ok or mode in ('publish','verify') else 'local_status'
+                    self.store.update_course(c['id'],**{field:'Error'})
+                    self.store.finish_run(rid,'error',f'{type(e).__name__}: {str(e)[:500]}',changed)
+                finally:
+                    current=self.store.course(c['id'])
+                    schedule=current.get('schedule') or self.store.setting('schedule')
+                    if mode=='sync': self.store.update_course(c['id'],next_run=next_run(schedule))
+                    self.active=None
+
+    async def loop(self):
+        for c in self.store.courses():
+            if not c.get('next_run') or not self.store.setting('startup_catchup'):
+                self.store.update_course(c['id'],next_run=next_run(c.get('schedule') or self.store.setting('schedule')))
+        while True:
+            try:
+                if not self.store.setting('paused') and not self.lock.locked() and not (self.task and not self.task.done()):
+                    current=datetime.now(timezone.utc)
+                    due=[c['id'] for c in self.store.courses() if c['enabled'] and c.get('next_run') and datetime.fromisoformat(c['next_run'])<=current]
+                    if due: self.start(due)
+            except Exception as e:
+                rid=self.store.start_run(None,'scheduler'); self.store.finish_run(rid,'error',str(e)[:500])
+            await asyncio.sleep(20)
+
+    async def close(self):
+        if self.scheduler: self.scheduler.cancel()
+        if self.task and not self.task.done():
+            self.task.cancel()
+            try: await self.task
+            except asyncio.CancelledError: pass
+        await self.browsers.close()

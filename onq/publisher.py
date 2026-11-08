@@ -1,0 +1,125 @@
+"""Conservative browser publisher: fail closed on an unrecognized project UI."""
+import asyncio
+import json
+import re
+from pathlib import Path
+from .browser import ActionNeeded,SignInNeeded
+from .store import digest
+
+def project_url(url):
+    if not re.fullmatch(r'https://chatgpt\.com/g/g-p-[a-zA-Z0-9-]+(?:/project)?/?',url):
+        raise ValueError('Use the actual https://chatgpt.com/g/g-p-…/project URL.')
+    return url.rstrip('/') if url.rstrip('/').endswith('/project') else url.rstrip('/')+'/project'
+
+class Publisher:
+    def __init__(self,store,browsers): self.store=store; self.browsers=browsers
+
+    async def open(self,project):
+        ctx=await self.browsers.context('chatgpt')
+        page=ctx.pages[0] if ctx.pages else await ctx.new_page()
+        await page.goto(project_url(project),wait_until='domcontentloaded')
+        if 'auth' in page.url or await page.get_by_role('button',name='Log in',exact=True).is_visible():
+            raise SignInNeeded('Sign in to ChatGPT in the dedicated browser, then retry publishing.')
+        # Only project-source controls are eligible; never a conversation attachment button.
+        control=page.get_by_role('button',name=re.compile(r'^(Add files|Add sources|Sources|Project files)(?:\s*\d+)?$',re.I))
+        if await control.count()!=1:
+            raise ActionNeeded('Project source controls were not recognized. Open the project and complete the publishing verification first.')
+        await control.click()
+        await page.get_by_role('dialog').wait_for(timeout=10000)
+        return page
+
+    async def upload(self,page,path,name):
+        dialog=page.get_by_role('dialog')
+        if await dialog.get_by_text(name,exact=True).count():
+            return # A previously interrupted upload is reconciled by its content-derived name.
+        inp=dialog.locator('input[type=file]')
+        if await inp.count()!=1:
+            button=dialog.get_by_role('button',name=re.compile(r'^(Upload files|Add files|Upload from computer)$',re.I))
+            if await button.count()!=1: raise ActionNeeded('No unambiguous project file upload control. No files were removed.')
+            async with page.expect_file_chooser() as fc:
+                await button.click()
+            await (await fc.value).set_files(str(path))
+        else: await inp.set_input_files(str(path))
+        for _ in range(90):
+            text=await dialog.inner_text()
+            if re.search(r'limit reached|too many files|upload failed|file too large|unable to upload',text,re.I):
+                raise ActionNeeded('ChatGPT refused an upload or reached its capacity. Existing project files are intact.')
+            row=dialog.get_by_text(name,exact=True)
+            pending=dialog.get_by_role('progressbar')
+            if await row.count()==1 and not await pending.count() and not re.search(r'uploading|processing',text,re.I):
+                return
+            await asyncio.sleep(1)
+        raise ActionNeeded('Upload was not confirmed before timeout. Retry will reconcile the filename.')
+
+    async def remove_owned(self,page,project,name):
+        owned=self.store.rows("SELECT * FROM remote_files WHERE project=? AND name=? AND status='verified'",(project,name))
+        if not owned: raise ActionNeeded('Refusing to remove an untracked project file.')
+        dialog=page.get_by_role('dialog')
+        label=dialog.get_by_text(name,exact=True)
+        if await label.count()==0: return
+        if await label.count()!=1: raise ActionNeeded('Duplicate remote filenames need review; no deletion attempted.')
+        # Require a row containing just this filename and an explicitly labeled remove button.
+        row=dialog.get_by_role('listitem').filter(has=label)
+        if await row.count()!=1:
+            raise ActionNeeded('Cannot identify the exact managed-file row. New uploads retained; old files need review.')
+        remove=row.get_by_role('button',name=re.compile(r'^(Remove|Delete)( file)?$',re.I))
+        if await remove.count()!=1: raise ActionNeeded('Managed-file removal control was not recognized.')
+        await remove.click()
+        confirmation=page.get_by_role('alertdialog')
+        if await confirmation.count():
+            if name not in await confirmation.inner_text(): raise ActionNeeded('Deletion confirmation did not name the expected managed file.')
+            await confirmation.get_by_role('button',name=re.compile(r'^(Remove|Delete)$',re.I)).click()
+        await label.wait_for(state='detached',timeout=15000)
+
+    async def publish(self,c,release,test=False):
+        if not c.get('project'): raise ActionNeeded('Choose this course’s ChatGPT project first.')
+        if not test and not self.store.setting('cloud_verified'):
+            raise ActionNeeded('Cloud publishing needs its first upload/replacement verification. Use Verify cloud sync.')
+        project=project_url(c['project'])
+        page=await self.open(project)
+        manifest=json.loads(release['manifest'])
+        wanted=[]
+        # Upload all new files before removing any old managed file. If capacity is unknown,
+        # upload refusal is the safe preflight: no previous files are deleted to make room.
+        for f in manifest['files']:
+            path=self.store.root/release['path']/f['name']
+            if digest(path.read_bytes())!=f['hash']: raise ActionNeeded('Bundle changed after generation; rebuild before publishing.')
+            name=f'onq-{c["id"][:6]}-{f["hash"][:12]}-{f["name"]}'
+            if test: name='ONQ-VERIFICATION-'+name
+            upload_dir=self.store.state/'uploads'; upload_dir.mkdir(exist_ok=True)
+            target=upload_dir/name
+            if not target.exists(): target.write_bytes(path.read_bytes())
+            await self.upload(page,target,name)
+            self.store.execute('INSERT OR REPLACE INTO remote_files VALUES (?,?,?,?,?)',(project,name,f['hash'],release['id'],'verified'))
+            wanted.append(name)
+        # Reopen the source dialog to ensure rows survive a page reload.
+        page=await self.open(project)
+        for name in wanted:
+            if await page.get_by_role('dialog').get_by_text(name,exact=True).count()!=1:
+                raise ActionNeeded('Uploaded project files could not be confirmed after reopening.')
+        prefix='ONQ-VERIFICATION-' if test else f'onq-{c["id"][:6]}-'
+        old=self.store.rows("SELECT * FROM remote_files WHERE project=? AND status='verified'",(project,))
+        for f in old:
+            if f['name'].startswith(prefix) and f['name'] not in wanted:
+                await self.remove_owned(page,project,f['name'])
+                self.store.execute("UPDATE remote_files SET status='replaced' WHERE project=? AND name=?",(project,f['name']))
+        if not test:
+            self.store.execute("UPDATE releases SET cloud_status='verified' WHERE id=?",(release['id'],))
+        return wanted
+
+    async def verify(self,c):
+        # Two tiny, clearly marked generations test upload + replacement; no course files touched.
+        import uuid
+        for n in (1,2):
+            folder=self.store.root/'_verification'/str(n)
+            folder.mkdir(parents=True,exist_ok=True)
+            p=folder/'sync-test.md'
+            p.write_text(f'# onQ Library verification\n\nDisposable sync test, generation {n}.\n',encoding='utf-8')
+            release={'id':'test-'+uuid.uuid4().hex,'path':str(folder.relative_to(self.store.root)),
+              'manifest':json.dumps({'files':[{'name':p.name,'hash':digest(p.read_bytes()),'size':p.stat().st_size}]})}
+            names=await self.publish(c,release,test=True)
+        page=await self.open(c['project'])
+        for name in names:
+            await self.remove_owned(page,project_url(c['project']),name)
+            self.store.execute("UPDATE remote_files SET status='test-cleaned' WHERE project=? AND name=?",(project_url(c['project']),name))
+        self.store.set_setting('cloud_verified',True)

@@ -1,0 +1,13 @@
+.venv/
+web/node_modules/
+web/dist/
+__pycache__/
+.pytest_cache/
+*.log
+*.pyc
+test-output/
+desktop/node_modules/
+release/
+backend-dist/
+build-worker/
+*.spec

@@ -11,3 +11,4 @@ release/
 backend-dist/
 build-worker/
 *.spec
+evidence/*.png

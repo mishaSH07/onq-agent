@@ -1,14 +1,14 @@
 # onQ Library
 
-A private Windows course-material archive and dashboard. Runs on one laptop or desktop at a time at **http://127.0.0.1:8765**.
+A private Windows desktop application for course-material collection. Runs on one laptop or desktop at a time. Its local backend is internal to the desktop window.
 
 ## Open and use
 
-Double-click **onQ Library** on the desktop. The worker also starts at Windows sign-in.
+Double-click **onQ Library** on the desktop, or open `release\win-unpacked\onQ Library.exe`. Keep the entire `win-unpacked` folder together when copying the portable app. Python and Node.js are bundled or unnecessary for running the packaged app. The worker also starts at Windows sign-in.
 
-1. Connect onQ and complete sign-in/2FA in its dedicated Edge window.
+1. Connect onQ and complete sign-in/2FA in its dedicated Chrome window.
 2. Discover courses. Enable the courses you want; old enrollments are disabled by default.
-3. Connect ChatGPT in its separate Edge window. In a course's settings, confirm its project URL and run **Verify cloud sync**.
+3. Connect ChatGPT in its separate normal Chrome window. Complete sign-in yourself, then close that dedicated window so the app can verify the same profile. In a course's settings, confirm its project URL and run **Verify cloud sync**. Google authentication rejection is a blocker, not a successful login; security checks are never disabled.
 4. **Sync now** collects files, builds bundles, and attempts publishing. **Files → Rebuild bundles** and **Retry cloud upload** operate independently.
 5. Use **Automations** for daily, weekly, interval, or manual schedules. Per-course schedules override the default. **Pause schedules** does not prevent manual runs.
 
@@ -20,7 +20,7 @@ The default library is the Windows Documents folder under `onQ Library` (Documen
 
 - **Originals:** immutable content-addressed revisions, grouped by semester/course. The database records retrieval dates and source URLs.
 - **Project Bundles:** current PDF volumes, full-text/code Markdown, source inventory, and exact original-to-bundle page mappings.
-- **Bundle History:** earlier complete releases. Failed builds leave the last successful release in place.
+- **Bundle History:** legacy earlier releases. New releases use immutable subfolders under Project Bundles and are listed in the dashboard's release history. Failed builds leave the last successful release in place.
 - **Converted:** derived Office PDFs, cached by original content hash. These are not source originals.
 
 Metadata, run history, managed-upload ownership, and dedicated browser profiles live in `%LOCALAPPDATA%\onQ Library`. Session-cookie snapshots are encrypted using the Windows user's DPAPI key. No passwords or 2FA codes are stored by the application. Session expiry still requires you to reconnect; the app cannot bypass 2FA.

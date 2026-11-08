@@ -149,7 +149,8 @@ class Store:
     def mark_missing(self,cid,seen,prefix):
         for i in self.items(cid):
             if i['source_key'].startswith(prefix) and i['source_key'] not in seen:
-                if prefix=='content:' and len(i['source_key'].split(':',2))>2:
+                parent=i['source_key'].split(':zip:',1)[0].split(':coverage',1)[0]
+                if parent in seen:
                     continue
                 self.execute("UPDATE items SET status='unavailable',note='Absent from the latest complete listing; preserved locally.' WHERE id=?",(i['id'],))
 

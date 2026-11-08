@@ -131,3 +131,40 @@ def test_topic_reconciliation_does_not_remove_zip_children(store):
     store.ingest(c,'content:1:zip:code.py','Code','url',b'print(1)','code.py')
     store.mark_missing(c['id'],{'content:1'},'content:')
     assert all(x['status']=='available' for x in store.items(c['id']))
+
+def test_link_archive_members_follow_parent_availability(store):
+    c=store.courses()[0]
+    parent='link:https://research.cs.queensu.ca/course/files.zip'
+    store.ingest(c,parent,'Archive','url',b'archive','files.zip')
+    store.ingest(c,parent+':zip:lesson.py','Lesson','url',b'print(1)','lesson.py')
+    store.mark_missing(c['id'],{parent},'link:')
+    assert all(x['status']=='available' for x in store.items(c['id']))
+    store.mark_missing(c['id'],set(),'link:')
+    assert all(x['status']=='unavailable' for x in store.items(c['id']))
+    assert all((store.root/x['path']).is_file() for x in store.items(c['id']))
+
+def test_revised_archive_removed_member_preserved_but_not_bundled(store):
+    c=store.courses()[0]; parent='content:42'
+    store.ingest(c,parent+':zip:a.py','a.py','url',b'print("current")','a.py','code')
+    store.ingest(c,parent+':zip:b.py','b.py','url',b'print("obsolete marker")','b.py','code')
+    build(store,c)
+    store.mark_missing(c['id'],{parent+':zip:a.py'},parent+':zip:')
+    release,_=build(store,c)
+    body=(store.root/release['path']/'code-01.md').read_text()
+    assert 'current' in body and 'obsolete marker' not in body
+    removed=next(i for i in store.items(c['id']) if i['title']=='b.py')
+    assert removed['status']=='unavailable' and (store.root/removed['path']).is_file()
+
+def test_cancelled_sync_remains_due_for_startup_recovery(store):
+    from onq.service import Service
+    async def scenario():
+        service=Service(store); c=store.courses()[0]; entered=asyncio.Event()
+        async def waiting_collect(course):
+            entered.set(); await asyncio.Event().wait()
+        service.collector.collect=waiting_collect
+        task=asyncio.create_task(service.run([c['id']],'sync'))
+        await entered.wait(); task.cancel()
+        with pytest.raises(asyncio.CancelledError): await task
+        assert store.rows('SELECT status FROM runs')[-1]['status']=='interrupted'
+        assert datetime.fromisoformat(store.course(c['id'])['next_run'])<=datetime.now(timezone.utc)
+    asyncio.run(scenario())

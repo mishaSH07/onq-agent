@@ -9,3 +9,4 @@ httpx>=0.28,<1
 pytest>=8,<10
 filelock>=3.18,<4
 pywin32>=310; sys_platform == 'win32'
+fonttools>=4.60,<5

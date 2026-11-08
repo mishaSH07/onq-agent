@@ -3,7 +3,13 @@ const {spawn}=require('node:child_process');const path=require('node:path');
 const {workerCommand,allowedNavigation}=require('./runtime.cjs');
 let window;
 const base='http://127.0.0.1:8765';
-async function ready(){try{const r=await fetch(base+'/api/state',{signal:AbortSignal.timeout(1500)});const data=await r.json();return r.ok&&Array.isArray(data.courses)&&data.settings;}catch{return false;}}
+async function ready(){
+ let response;
+ try{response=await fetch(base+'/api/health',{signal:AbortSignal.timeout(1500)});}catch{return false;}
+ const data=await response.json().catch(()=>({}));
+ if(!response.ok||data.application!=='onq-library'||data.protocol!==2||data.version!=='0.3.0')throw Error('An older or incompatible worker is already running. Wait for its sync to finish, stop it with stop-worker.ps1, then reopen onQ Library. Your library is preserved.');
+ return true;
+}
 async function launch(){
  if(!await ready()){
   const c=workerCommand(app.isPackaged,process.resourcesPath,path.resolve(__dirname,'..'));

@@ -47,7 +47,7 @@ def fenced(text):
 
 def build(store,c):
     items=store.items(c['id'])
-    fingerprint=digest(json.dumps({'v':3,'course':[c['name'],c['semester']], 'items':[(i['id'],i['current_hash'],i['category'],i['status'],i['note']) for i in items],
+    fingerprint=digest(json.dumps({'v':4,'course':[c['name'],c['semester']], 'items':[(i['id'],i['current_hash'],i['category'],i['status'],i['note']) for i in items],
         'limits':[store.setting('max_pdf_mb'),store.setting('max_pdf_pages')]},sort_keys=True).encode())
     previous=store.latest(c['id'])
     if previous and previous['fingerprint']==fingerprint:
@@ -61,7 +61,7 @@ def build(store,c):
     maxbytes=int(store.setting('max_pdf_mb'))*1024*1024
     maxpages=int(store.setting('max_pdf_pages'))
     for category in CATEGORIES:
-        members=[i for i in items if i['category']==category and i['path']]
+        members=[i for i in items if i['category']==category and i['path'] and i['status']=='available']
         writer=PdfWriter()
         writer_bytes=0
         volume=1

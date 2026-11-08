@@ -12,6 +12,7 @@ from .service import Service
 from .scheduling import validate_schedule,next_run
 from .publisher import project_url
 from .browser import ActionNeeded
+from .version import PROTOCOL_VERSION,APP_VERSION
 
 store=Store()
 service=Service(store)
@@ -23,6 +24,9 @@ async def lifespan(app):
     await service.close()
 
 app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None)
+
+@app.get('/api/health')
+def health(): return {'application':'onq-library','protocol':PROTOCOL_VERSION,'version':APP_VERSION}
 
 @app.middleware('http')
 async def local_only(request:Request,call_next):
@@ -58,6 +62,8 @@ def state():
     return {'courses':store.courses(),'settings':{k:store.setting(k) for k in ('library','schedule','paused','startup_catchup','cloud_verified','max_pdf_mb','max_pdf_pages')},
       'active':service.active,'busy':service.lock.locked() or bool(service.task and not service.task.done()),
       'runs':store.rows('SELECT * FROM runs ORDER BY started DESC LIMIT 40'),'categories':CATEGORIES,
+      'totals':{'versions':store.rows('SELECT COUNT(*) AS n FROM versions')[0]['n'],
+        'files':store.rows('SELECT COUNT(*) AS n FROM items WHERE current_hash IS NOT NULL')[0]['n']},
       'connections':{k:bool(v.pages) for k,v in service.browsers.contexts.items()}}
 
 @app.post('/api/run')

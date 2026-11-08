@@ -30,7 +30,7 @@ class Service:
                 return
             for c in courses:
                 rid=self.store.start_run(c['id'],mode); self.active={'course':c['name'],'stage':mode}
-                changed=0; problems=[]; local_ok=False
+                changed=0; problems=[]; local_ok=False; interrupted=False
                 try:
                     if mode=='verify':
                         await self.publisher.verify(c)
@@ -52,6 +52,11 @@ class Service:
                         await self.publisher.publish(c,release)
                         self.store.update_course(c['id'],cloud_status='Up to date')
                     self.store.finish_run(rid,'partial' if problems else 'success',f'{changed} new or revised originals.'+(' Coverage notes: '+', '.join(problems) if problems else ''),changed)
+                except asyncio.CancelledError:
+                    interrupted=True
+                    self.store.finish_run(rid,'interrupted','Worker stopped; the interrupted sync is due again on startup.',changed)
+                    if mode=='sync': self.store.update_course(c['id'],next_run=now())
+                    raise
                 except (SignInNeeded,ActionNeeded) as e:
                     status='Sign-in needed' if isinstance(e,SignInNeeded) else 'Action needed'
                     field='cloud_status' if local_ok or mode in ('publish','verify') else 'local_status'
@@ -64,7 +69,7 @@ class Service:
                 finally:
                     current=self.store.course(c['id'])
                     schedule=current.get('schedule') or self.store.setting('schedule')
-                    if mode=='sync': self.store.update_course(c['id'],next_run=next_run(schedule))
+                    if mode=='sync' and not interrupted: self.store.update_course(c['id'],next_run=next_run(schedule))
                     self.active=None
 
     async def loop(self):

@@ -90,6 +90,9 @@ class Collector:
     async def download(self,c,key,title,url,depth=0,parent_category=None):
         url=urljoin(BASE,url)
         parsed=urlparse(url)
+        if parsed.hostname=='onq.queensu.ca' and '/quickLink' in parsed.path:
+            self.store.issue(c,key,title,url,'external','Launch link to a separate course service; sign-in/launch HTML is not course material.')
+            return 0
         if parsed.scheme=='http' and parsed.hostname and parsed.hostname.endswith('.queensu.ca'):
             url='https:'+url[5:]; parsed=urlparse(url)
         # The onQ-linked Binder notebook entry identifies the instructor's public repo.
@@ -169,14 +172,17 @@ class Collector:
                 if len(entries)>5000 or sum(x.file_size for x in entries)>500*1024*1024:
                     self.store.issue(c,key+':coverage',title+' archive contents',url,'external','Archive retained; expansion exceeds safe size limits.')
                 else:
+                    member_keys=set()
                     for entry in entries:
                         if entry.is_dir() or entry.flag_bits&1: continue
                         suffix=Path(entry.filename).suffix.lower()
                         if suffix not in {'.md','.txt','.ipynb','.py','.c','.h','.cpp','.java','.pdf','.pptx','.docx','.json','.csv','.html','.png','.jpg'}: continue
                         # No filesystem extraction: entries are stored under generated hash paths.
                         part=archive.read(entry)
+                        member_keys.add(key+':zip:'+entry.filename)
                         changed+=int(self.store.ingest(c,key+':zip:'+entry.filename,entry.filename,url,part,Path(entry.filename).name,
                             'code' if suffix in {'.ipynb','.py','.c','.h','.cpp','.java'} else category))
+                    self.store.mark_missing(c['id'],member_keys,key+':zip:')
         return changed
 
     async def collect(self,c):
@@ -194,6 +200,9 @@ class Collector:
             tid=topic.get('TopicId',topic.get('Id'))
             key='content:'+str(tid); seen.add(key)
             title=topic.get('Title','Untitled'); url=topic.get('Url')
+            if topic.get('ActivityType') in (7,27):
+                self.store.issue(c,key,title,url or BASE+f'/d2l/le/content/{org}/Home','external','External learning-tool launch; requires a separate integration.')
+                continue
             # ToC URLs can be viewer pages. Topic metadata supplies the underlying source URL.
             try:
                 detail=await self.api('le',f'{org}/content/topics/{tid}')

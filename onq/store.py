@@ -64,6 +64,10 @@ class Store:
               status TEXT, message TEXT, changed INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS remote_files(project TEXT, name TEXT, hash TEXT, release TEXT, status TEXT,
               PRIMARY KEY(project,name));
+            CREATE TABLE IF NOT EXISTS manual_pending(course TEXT,project TEXT,name TEXT,PRIMARY KEY(course,project,name));
+            CREATE TABLE IF NOT EXISTS handoff_tickets(id TEXT PRIMARY KEY,course TEXT,project TEXT,data TEXT,created TEXT);
+            CREATE TABLE IF NOT EXISTS manual_receipts(course TEXT,project TEXT,name TEXT,hash TEXT,confirmed TEXT,
+              PRIMARY KEY(course,project,name));
             ''')
         if self.setting('library') is None:
             self.set_setting('library', str(validate_library(library or default_documents() / 'onQ Library')))

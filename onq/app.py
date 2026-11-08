@@ -13,9 +13,13 @@ from .scheduling import validate_schedule,next_run
 from .publisher import project_url
 from .browser import ActionNeeded
 from .version import PROTOCOL_VERSION,APP_VERSION
+from .handoff import Handoff
+from .browser import chrome_executable
+import subprocess
 
 store=Store()
 service=Service(store)
+handoff=Handoff(store)
 
 @asynccontextmanager
 async def lifespan(app):
@@ -59,7 +63,7 @@ def idle():
 
 @app.get('/api/state')
 def state():
-    return {'courses':store.courses(),'settings':{k:store.setting(k) for k in ('library','schedule','paused','startup_catchup','cloud_verified','max_pdf_mb','max_pdf_pages')},
+    return {'courses':[{**c,'handoff':handoff.summary(c)} for c in store.courses()],'settings':{k:store.setting(k) for k in ('library','schedule','paused','startup_catchup','cloud_verified','max_pdf_mb','max_pdf_pages')},
       'active':service.active,'busy':service.lock.locked() or bool(service.task and not service.task.done()),
       'runs':store.rows('SELECT * FROM runs ORDER BY started DESC LIMIT 40'),'categories':CATEGORIES,
       'totals':{'versions':store.rows('SELECT COUNT(*) AS n FROM versions')[0]['n'],
@@ -70,6 +74,7 @@ def state():
 async def run(request:Request):
     data=await request.json(); mode=data.get('mode','sync'); cids=data.get('courses')
     if mode not in ('sync','build','publish','discover','verify'): raise ValueError('Invalid action')
+    if mode in ('publish','verify'):raise ActionNeeded('Automatic ChatGPT uploads are disabled. Use Ready for ChatGPT to prepare a manual upload.')
     if cids is not None:
         for cid in cids: course(cid)
     if mode=='verify' and (not cids or len(cids)!=1): raise ValueError('Select one course for cloud verification')
@@ -93,7 +98,12 @@ async def inspect_connection(name):
     page=ctx.pages[0]
     return {'open':True,'url':page.url.split('?')[0], 'title':await page.title(),
       'buttons':await page.get_by_role('button').all_text_contents(),
-      'dialogs':await page.get_by_role('dialog').all_text_contents()}
+      'dialogs':await page.get_by_role('dialog').all_text_contents(),
+      'controls':await page.locator('button,[role=tab],a').evaluate_all('''elements => elements.map(e => ({
+        tag:e.tagName,role:e.getAttribute('role'),text:(e.innerText||'').slice(0,160),
+        label:e.getAttribute('aria-label'),title:e.getAttribute('title'),href:e.getAttribute('href'),
+        testid:e.getAttribute('data-testid')}))'''),
+      'main_text':[text[:6000] for text in await page.locator('main').all_text_contents()]}
 
 @app.patch('/api/courses/{cid}')
 async def edit_course(cid,request:Request):
@@ -116,6 +126,49 @@ def library(cid):
 
 @app.get('/api/items/{iid}/versions')
 def versions(iid): return store.rows('SELECT * FROM versions WHERE item=? ORDER BY created DESC',(iid,))
+
+@app.get('/api/courses/{cid}/handoff')
+def describe_handoff(cid):return handoff.describe(course(cid))
+
+@app.post('/api/courses/{cid}/handoff/prepare')
+def prepare_handoff(cid):
+    idle()
+    return handoff.prepare(course(cid))
+
+@app.post('/api/courses/{cid}/handoff/{tid}/open-folder')
+def open_handoff_folder(cid,tid):
+    ticket=handoff.ticket(course(cid),tid)
+    path=(store.root/ticket['path']).resolve()
+    if not path.is_relative_to(store.root) or not path.is_dir():raise ValueError('Prepared folder is missing.')
+    if os.name=='nt':os.startfile(path)
+    return {'path':str(path)}
+
+@app.post('/api/courses/{cid}/open-project')
+def open_course_project(cid):
+    url=project_url(course(cid)['project'])
+    # Ordinary user-driven Chrome. No dedicated automation session or browser control.
+    subprocess.Popen([str(chrome_executable()),'--new-window',url],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    return {'url':url}
+
+@app.post('/api/courses/{cid}/handoff/{tid}/confirm')
+async def confirm_handoff(cid,tid,request:Request):
+    idle()
+    return handoff.confirm(course(cid),tid,(await request.json()).get('files'))
+
+@app.post('/api/courses/{cid}/handoff/reset')
+async def reset_handoff(cid,request:Request):
+    idle()
+    return handoff.reset(course(cid),(await request.json()).get('files'))
+
+@app.post('/api/courses/{cid}/handoff/{tid}/review-removals')
+def review_handoff_removals(cid,tid):
+    idle()
+    return handoff.removal_check(course(cid),tid)
+
+@app.post('/api/courses/{cid}/handoff/{tid}/confirm-removals')
+async def confirm_handoff_removals(cid,tid,request:Request):
+    idle()
+    return handoff.confirm_removals(course(cid),tid,(await request.json()).get('files'))
 
 @app.patch('/api/items/{iid}')
 async def category(iid,request:Request):

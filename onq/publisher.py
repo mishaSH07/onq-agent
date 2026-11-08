@@ -6,6 +6,9 @@ from pathlib import Path
 from .browser import ActionNeeded,SignInNeeded
 from .store import digest
 
+def browser_verification_title(title):
+    return any(s in title.lower() for s in ('just a moment','verify you are human','security verification'))
+
 def project_url(url):
     if not re.fullmatch(r'https://chatgpt\.com/g/g-p-[a-zA-Z0-9-]+(?:/project)?/?',url):
         raise ValueError('Use the actual https://chatgpt.com/g/g-p-…/project URL.')
@@ -18,10 +21,18 @@ class Publisher:
         ctx=await self.browsers.context('chatgpt')
         page=ctx.pages[0] if ctx.pages else await ctx.new_page()
         await page.goto(project_url(project),wait_until='domcontentloaded')
-        if 'auth' in page.url or await page.get_by_role('button',name='Log in',exact=True).is_visible():
+        if 'auth' in page.url or await page.get_by_role('button',name='Log in',exact=True).count():
             raise SignInNeeded('Sign in to ChatGPT in the dedicated browser, then retry publishing.')
         # Only project-source controls are eligible; never a conversation attachment button.
         control=page.get_by_role('button',name=re.compile(r'^(Add files|Add sources|Sources|Project files)(?:\s*\d+)?$',re.I))
+        # Permit ordinary browser verification/loading to finish without refreshes,
+        # challenge interaction, or changing browser security settings.
+        for _ in range(60):
+            if await control.count(): break
+            if not browser_verification_title(await page.title()): break
+            await asyncio.sleep(.5)
+        if browser_verification_title(await page.title()):
+            raise ActionNeeded('ChatGPT is showing its browser-verification page (Just a moment). Complete any requested verification yourself in this app-owned Chrome window, leave it open, then retry. No files were uploaded.')
         if await control.count()!=1:
             raise ActionNeeded('Project source controls were not recognized. Open the project and complete the publishing verification first.')
         await control.click()

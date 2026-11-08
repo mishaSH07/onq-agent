@@ -7,6 +7,7 @@ from .collector import Collector
 from .publisher import Publisher
 from .scheduling import next_run
 from .bundles import build
+from .handoff import Handoff
 
 class Service:
     def __init__(self,store):
@@ -47,10 +48,10 @@ class Service:
                             local_status='Updated with coverage notes' if problems else 'Up to date',cloud_status='Pending upload')
                     else: release=self.store.latest(c['id'])
                     if not release: raise ActionNeeded('Collect or import materials before publishing.')
-                    if mode!='build':
-                        self.active={'course':c['name'],'stage':'Publishing'}
-                        await self.publisher.publish(c,release)
-                        self.store.update_course(c['id'],cloud_status='Up to date')
+                    ready=Handoff(self.store).summary(c)
+                    label=f'{ready["pending"]} ready for manual upload' if ready['pending'] else 'Uploaded — confirmed by you'
+                    if ready['removal_pending']:label+=f'; {ready["removal_pending"]} obsolete files to review'
+                    self.store.update_course(c['id'],cloud_status=label)
                     self.store.finish_run(rid,'partial' if problems else 'success',f'{changed} new or revised originals.'+(' Coverage notes: '+', '.join(problems) if problems else ''),changed)
                 except asyncio.CancelledError:
                     interrupted=True

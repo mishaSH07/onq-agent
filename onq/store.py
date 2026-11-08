@@ -64,6 +64,9 @@ class Store:
               status TEXT, message TEXT, changed INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS remote_files(project TEXT, name TEXT, hash TEXT, release TEXT, status TEXT,
               PRIMARY KEY(project,name));
+            CREATE TABLE IF NOT EXISTS harness_jobs(id TEXT PRIMARY KEY,course TEXT NOT NULL,project TEXT NOT NULL,
+              release TEXT NOT NULL,status TEXT NOT NULL,trigger TEXT NOT NULL,created TEXT NOT NULL,
+              updated TEXT NOT NULL,data TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',UNIQUE(course,project,release));
             CREATE TABLE IF NOT EXISTS manual_pending(course TEXT,project TEXT,name TEXT,PRIMARY KEY(course,project,name));
             CREATE TABLE IF NOT EXISTS handoff_tickets(id TEXT PRIMARY KEY,course TEXT,project TEXT,data TEXT,created TEXT);
             CREATE TABLE IF NOT EXISTS manual_receipts(course TEXT,project TEXT,name TEXT,hash TEXT,confirmed TEXT,

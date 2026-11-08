@@ -14,6 +14,7 @@ from .publisher import project_url
 from .browser import ActionNeeded
 from .version import PROTOCOL_VERSION,APP_VERSION
 from .handoff import Handoff
+from .harness_jobs import HarnessJobs
 from .browser import chrome_executable
 import subprocess
 
@@ -64,6 +65,7 @@ def idle():
 @app.get('/api/state')
 def state():
     return {'courses':[{**c,'handoff':handoff.summary(c)} for c in store.courses()],'settings':{k:store.setting(k) for k in ('library','schedule','paused','startup_catchup','cloud_verified','max_pdf_mb','max_pdf_pages')},
+      'harness_jobs':HarnessJobs(store).list(),
       'active':service.active,'busy':service.lock.locked() or bool(service.task and not service.task.done()),
       'runs':store.rows('SELECT * FROM runs ORDER BY started DESC LIMIT 40'),'categories':CATEGORIES,
       'totals':{'versions':store.rows('SELECT COUNT(*) AS n FROM versions')[0]['n'],
@@ -80,6 +82,16 @@ async def run(request:Request):
     if mode=='verify' and (not cids or len(cids)!=1): raise ValueError('Select one course for cloud verification')
     service.start(cids,mode)
     return {'queued':True}
+
+@app.get('/api/harness/jobs')
+def harness_jobs():return HarnessJobs(store).list()
+
+@app.post('/api/courses/{cid}/harness/queue')
+def queue_harness(cid):
+    idle()
+    job=HarnessJobs(store).enqueue(course(cid),'manual')
+    if not job:raise ActionNeeded('Set this course project destination and build bundles before queuing an agent job.')
+    return job
 
 @app.post('/api/login/{name}')
 async def login(name):

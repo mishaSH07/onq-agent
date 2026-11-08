@@ -30,6 +30,12 @@ PDFs are merged without rewriting their page contents. Word and PowerPoint origi
 
 The collector uses the authenticated browser session for documented Brightspace read endpoints. It follows course-content links and public instructor resources on research.cs.queensu.ca, including the notebook repository identified by an onQ-linked Binder URL. Other external services are indexed for review. Closed/unreleased or inaccessible materials are reported, not bypassed. No grades, submissions, or feedback collection is intentionally implemented.
 
+## Desktop harness development status (0.4.1)
+
+The user has reactivated the full automatic desktop-publishing objective. Scheduled and manual syncs now stage persistent course/project/release jobs in **Harness Queue**; Ready for ChatGPT and Activity show their state. Queueing is **not uploading**. No executor/model connection is configured yet; jobs explicitly wait for configuration. Manual upload remains usable while that milestone is unfinished.
+
+Repeated runs reuse the same job and verify its prepared files. Damaged copies are repaired into a new folder while preserving the old path for diagnosis. Revised bundles/destinations supersede unstarted old jobs. Source originals are never edited. A desktop adapter still must pass a real marked upload/replacement test, verify remote file presence and preserve unrelated files before unattended publishing can be enabled. No API key is currently configured and no paid model calls have been made by this harness.
+
 ## ChatGPT handoff status
 
 The approved workflow is automatic local collection plus **manual project uploads**. Automatic ChatGPT publishing/verification endpoints are disabled. Schedules collect and bundle only. No ChatGPT session or Google Drive authorization is needed by the app for this handoff.

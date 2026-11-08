@@ -8,18 +8,19 @@ from .publisher import Publisher
 from .scheduling import next_run
 from .bundles import build
 from .handoff import Handoff
+from .harness_jobs import HarnessJobs
 
 class Service:
     def __init__(self,store):
         self.store=store; self.browsers=Browsers(store); self.collector=Collector(store,self.browsers)
         self.publisher=Publisher(store,self.browsers); self.lock=asyncio.Lock(); self.task=None; self.scheduler=None; self.active=None
 
-    def start(self,cids=None,mode='sync'):
+    def start(self,cids=None,mode='sync',trigger='manual'):
         if self.task and not self.task.done(): raise ActionNeeded('A run is already in progress. Please wait for it to finish.')
         if self.lock.locked(): raise ActionNeeded('The browser is busy; try again shortly.')
-        self.task=asyncio.create_task(self.run(cids,mode))
+        self.task=asyncio.create_task(self.run(cids,mode,trigger))
 
-    async def run(self,cids,mode):
+    async def run(self,cids,mode,trigger='manual'):
         async with self.lock:
             courses=[c for c in self.store.courses() if (c['id'] in cids if cids is not None else c['enabled'])]
             if mode=='discover':
@@ -48,6 +49,8 @@ class Service:
                             local_status='Updated with coverage notes' if problems else 'Up to date',cloud_status='Pending upload')
                     else: release=self.store.latest(c['id'])
                     if not release: raise ActionNeeded('Collect or import materials before publishing.')
+                    if mode=='sync':
+                        await asyncio.to_thread(HarnessJobs(self.store).enqueue,c,trigger)
                     ready=Handoff(self.store).summary(c)
                     label=f'{ready["pending"]} ready for manual upload' if ready['pending'] else 'Uploaded — confirmed by you'
                     if ready['removal_pending']:label+=f'; {ready["removal_pending"]} obsolete files to review'
@@ -82,7 +85,7 @@ class Service:
                 if not self.store.setting('paused') and not self.lock.locked() and not (self.task and not self.task.done()):
                     current=datetime.now(timezone.utc)
                     due=[c['id'] for c in self.store.courses() if c['enabled'] and c.get('next_run') and datetime.fromisoformat(c['next_run'])<=current]
-                    if due: self.start(due)
+                    if due: self.start(due,trigger='schedule')
             except Exception as e:
                 rid=self.store.start_run(None,'scheduler'); self.store.finish_run(rid,'error',str(e)[:500])
             await asyncio.sleep(20)

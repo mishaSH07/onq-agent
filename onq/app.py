@@ -15,7 +15,7 @@ from .browser import ActionNeeded, SignInNeeded
 from .version import PROTOCOL_VERSION,APP_VERSION
 from .handoff import Handoff
 from .harness_jobs import HarnessJobs
-from .publishing_pilot import check_pilot_course
+from .publishing_pilot import PILOT_PROJECT, check_pilot_course
 from .browser import chrome_executable
 import subprocess
 
@@ -63,10 +63,27 @@ def course(cid):
 def idle():
     if service.lock.locked() or (service.task and not service.task.done()): raise ActionNeeded('Wait for the current run to finish before changing settings.')
 
+def publishing_state(c, jobs):
+    project = project_url(c['project']) if c.get('project') else None
+    release = store.latest(c['id'])
+    local = release['id'] if release else None
+    matching = [job for job in jobs if job['course'] == c['id'] and job['project'] == project]
+    verified = max((job for job in matching if job['status'] == 'verified'),
+                   key=lambda job: job['updated'], default=None)
+    staged = next((job for job in matching if job['release'] == local), None)
+    return {'eligible': service.publishing_verified(c), 'automatic': service.automatic_publishing(c),
+            'pilot_available': project == PILOT_PROJECT, 'local_release': local,
+            'verified_release': verified['release'] if verified else None,
+            'last_verified': verified['updated'] if verified else None,
+            'staged_count': len(staged['files']) if staged else None}
+
+
 @app.get('/api/state')
 def state():
-    return {'courses':[{**c,'handoff':handoff.summary(c)} for c in store.courses()],'settings':{k:store.setting(k) for k in ('library','schedule','paused','startup_catchup','cloud_verified','max_pdf_mb','max_pdf_pages')},
-      'harness_jobs':HarnessJobs(store).list(),
+    jobs = HarnessJobs(store).list()
+    return {'courses':[{**c,'handoff':handoff.summary(c),'publishing':publishing_state(c,jobs)}
+                       for c in store.courses()],'settings':{k:store.setting(k) for k in ('library','schedule','paused','startup_catchup','cloud_verified','max_pdf_mb','max_pdf_pages')},
+      'harness_jobs':jobs,
       'active':service.active,'busy':service.lock.locked() or bool(service.task and not service.task.done()),
       'runs':store.rows('SELECT * FROM runs ORDER BY started DESC LIMIT 40'),'categories':CATEGORIES,
       'totals':{'versions':store.rows('SELECT COUNT(*) AS n FROM versions')[0]['n'],
@@ -95,6 +112,20 @@ def queue_harness(cid):
     job=HarnessJobs(store).enqueue(course(cid),'manual')
     if not job:raise ActionNeeded('Set this course project destination and build bundles before queuing an agent job.')
     return job
+
+@app.patch('/api/courses/{cid}/chatgpt/automatic')
+async def set_automatic_chatgpt(cid, request: Request):
+    data = await request.json()
+    idle()
+    c = course(cid)
+    enabled = data.get('enabled') if isinstance(data, dict) else None
+    if type(enabled) is not bool:
+        raise ValueError('Choose whether to enable automatic publishing.')
+    if enabled and not service.publishing_verified(c):
+        raise ActionNeeded('Automatic publishing requires a verified app pilot for this exact project.')
+    store.update_course(cid, auto_publish_project=project_url(c['project']) if enabled else None)
+    return {'enabled': enabled}
+
 
 @app.post('/api/courses/{cid}/chatgpt/pilot')
 def start_chatgpt_pilot(cid):

@@ -44,3 +44,13 @@ def test_desktop_protocol_and_local_request_boundary(monkeypatch,tmp_path):
         assert client.post(route+'/pilot',headers=headers).json()=={'queued':True}
         start.assert_called_once_with([course['id']],'pilot')
         assert not client.get('/api/state').json()['settings']['cloud_verified']
+
+        auto=route+'/automatic'
+        assert client.patch(auto,headers=headers,json={'enabled':True}).status_code==409
+        assert client.patch(auto,headers=headers,json={'enabled':'false'}).status_code==400
+        assert client.patch(auto,headers=headers,json={'enabled':False}).status_code==200
+        fresh=client.get('/api/state').json()
+        c=next(c for c in fresh['courses'] if c['id']==course['id'])
+        assert not c['publishing']['automatic']
+        assert not c['publishing']['eligible']
+        assert c['publishing']['pilot_available']

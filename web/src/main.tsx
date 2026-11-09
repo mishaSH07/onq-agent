@@ -6,7 +6,8 @@ import {api} from './api';
 import {HandoffPanel} from './HandoffPanel';
 
 type Schedule={kind:string,time:string,weekday:number,hours:number,timezone:string};
-type Course={handoff?:{pending:number,total:number,reported:number,removal_pending:number},id:string,name:string,semester:string,enabled:boolean,org_id:string,project:string,schedule:Schedule|null,next_run:string|null,last_check:string|null,local_status:string,cloud_status:string,new_count:number};
+type Publishing={eligible:boolean,automatic:boolean,pilot_available:boolean,local_release:string|null,verified_release:string|null,last_verified:string|null,staged_count:number|null};
+type Course={publishing?:Publishing,handoff?:{pending:number,total:number,reported:number,removal_pending:number},id:string,name:string,semester:string,enabled:boolean,org_id:string,project:string,schedule:Schedule|null,next_run:string|null,last_check:string|null,local_status:string,cloud_status:string,new_count:number};
 type Run={id:string,course:string,stage:string,status:string,message:string,started:string,changed:number};
 type HarnessJob={id:string,course_name:string,status:string,trigger:string,created:string,error:string};
 type State={harness_jobs?:HarnessJob[],totals?:{versions:number,files:number},courses:Course[],settings:{library:string,schedule:Schedule,paused:boolean,cloud_verified:boolean,max_pdf_mb:number,max_pdf_pages:number,startup_catchup:boolean},busy:boolean,active:{course?:string,stage:string}|null,runs:Run[],categories:string[]};
@@ -64,10 +65,19 @@ function App(){
  {['Courses','File Library','Ready for ChatGPT'].includes(page)&&<><div className="page-title"><div><h1>{page}</h1><p>{page==='Courses'?'Select the courses this laptop collects.':page==='File Library'?'Browse originals, revisions, and generated bundles by course.':'Prepare changed files for manual upload to your course projects.'}</p></div></div><div className="panel">{state.courses.map(c=><div className="list-row" key={c.id}><div><b>{c.name}</b><small>{c.semester} · {page==='Ready for ChatGPT'?uploadStatus(c):c.local_status}</small></div>{page==='Courses'?<label className="check-label"><input type="checkbox" checked={c.enabled} disabled={busy} onChange={e=>action(()=>api('/courses/'+c.id,'PATCH',{enabled:e.target.checked}))}/> Collect this course</label>:page==='File Library'?<button onClick={()=>openLibrary(c)}>Browse files</button>:<div className="button-row"><button disabled={busy} onClick={()=>openUpload(c)}>Prepare upload</button><button disabled={busy} onClick={()=>action(()=>api(`/courses/${c.id}/harness/queue`,'POST'),'Desktop agent job staged. Harness configuration is still required.')}>Queue desktop agent</button><button onClick={()=>setEdit({...c})}>Project settings</button></div>}</div>)}</div></>}
  {page==='Ready for ChatGPT'&&<section className="panel">
   <h2>ChatGPT Publishing</h2>
-  <p>Check access to the saved project's Sources in dedicated Chrome. A successful check confirms the page opened. Publishing stays disabled during the replacement pilot.</p>
+  <p>Check the saved project's Sources in dedicated Chrome. Publishing unlocks only after the app pilot is verified for the exact project.</p>
   {enabled.filter(c=>c.project).map(c=><div className="list-row" key={c.id}>
-   <div><b>{c.name}</b><small>{c.project}</small>{sourceChecks[c.id]?.project===c.project&&<small>{sourceChecks[c.id].count} visible file Sources at last check</small>}</div>
+   <div><b>{c.name}</b><small>{c.project}</small>
+    <small>Local {c.publishing?.local_release?.slice(0,8)||'—'} · Verified cloud {c.publishing?.verified_release?.slice(0,8)||'—'}</small>
+    <small>Last verified {date(c.publishing?.last_verified??null)} · {c.cloud_status}</small>
+    {c.publishing?.local_release!==c.publishing?.verified_release&&<small>{c.publishing?.staged_count==null?'No compact snapshot staged':`${c.publishing.staged_count} files in pending release`}</small>}
+    {sourceChecks[c.id]?.project===c.project&&<small>{sourceChecks[c.id].count} visible file Sources at last check</small>}
+    {state.active?.course===c.name&&<small>{state.active.stage}</small>}
+   </div>
    <div className="button-row">
+    {c.publishing?.pilot_available&&!c.publishing.eligible&&<button disabled={busy} onClick={()=>action(()=>api(`/courses/${c.id}/chatgpt/pilot`,'POST'),'Synthetic CISC 204 pilot queued. Follow progress in Activity.')}>Run pilot</button>}
+    <button disabled={busy||!c.publishing?.eligible||!c.publishing.local_release} onClick={()=>run('publish',c)}>Publish now</button>
+    <label className="check-label"><input type="checkbox" checked={!!c.publishing?.automatic} disabled={busy||!c.publishing?.eligible} onChange={e=>action(()=>api(`/courses/${c.id}/chatgpt/automatic`,'PATCH',{enabled:e.target.checked}))}/> Publish after sync</label>
     <button disabled={busy} onClick={()=>action(()=>api(`/courses/${c.id}/chatgpt/login`,'POST'),'Sign in in dedicated Chrome, then use its menu to exit before checking Sources.')}>Open dedicated Chrome</button>
     <button disabled={busy} onClick={()=>action(async()=>{
      setSourceChecks(previous=>({...previous,[c.id]:{project:'',count:0}}));

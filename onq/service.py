@@ -21,6 +21,22 @@ class Service:
         return (bool(course.get('project')) and isinstance(approvals, dict)
                 and approvals.get(course['id']) == project_url(course['project']))
 
+    def automatic_publishing(self, course):
+        return (self.publishing_verified(course)
+                and course.get('auto_publish_project') == project_url(course['project']))
+
+    async def publish_job(self, course, harness, job):
+        if not self.publishing_verified(course):
+            raise ActionNeeded('Publishing is disabled until the project passes the app pilot.')
+        if not job:
+            raise ActionNeeded('Collect or import materials before publishing.')
+        self.active = {'course': course['name'], 'stage': 'Checking project storage'}
+        limits = await self.publisher.source_limits(min(self.store.setting('max_pdf_mb'), 40) * 1024**2)
+        self.active = {'course': course['name'], 'stage': 'Replacing and verifying Sources'}
+        count = await harness.publish_release(job['id'], course, self.publisher, limits)
+        self.store.update_course(course['id'], cloud_status='Verified')
+        return count
+
     def start(self,cids=None,mode='sync',trigger='manual'):
         if self.task and not self.task.done(): raise ActionNeeded('A run is already in progress. Please wait for it to finish.')
         if self.lock.locked(): raise ActionNeeded('The browser is busy; try again shortly.')
@@ -54,13 +70,7 @@ class Service:
                             raise ActionNeeded('Publishing is disabled until the project passes the app pilot.')
                         harness = HarnessJobs(self.store)
                         job = await asyncio.to_thread(harness.enqueue, c, trigger)
-                        if not job:
-                            raise ActionNeeded('Collect or import materials before publishing.')
-                        self.active={'course':c['name'],'stage':'Checking project storage'}
-                        limits = await self.publisher.source_limits(min(self.store.setting('max_pdf_mb'), 40) * 1024**2)
-                        self.active={'course':c['name'],'stage':'Publishing and verifying Sources'}
-                        count = await harness.publish_release(job['id'], c, self.publisher, limits)
-                        self.store.update_course(c['id'],cloud_status='Verified')
+                        count = await self.publish_job(c, harness, job)
                         self.store.finish_run(rid,'success',f'Verified release in project with {count} visible Sources.')
                         continue
                     if mode=='sync':
@@ -75,7 +85,16 @@ class Service:
                     else: release=self.store.latest(c['id'])
                     if not release: raise ActionNeeded('Collect or import materials before publishing.')
                     if mode=='sync':
-                        await asyncio.to_thread(HarnessJobs(self.store).enqueue,c,trigger)
+                        harness = HarnessJobs(self.store)
+                        job = await asyncio.to_thread(harness.enqueue, c, trigger)
+                        if job and self.automatic_publishing(c):
+                            count = await self.publish_job(c, harness, job) if job['status'] != 'verified' else None
+                            if count is None:
+                                self.store.update_course(c['id'], cloud_status='Verified')
+                            message = ('Current release was already verified.' if count is None else
+                                       f'Published and verified {count} visible Sources.')
+                            self.store.finish_run(rid,'partial' if problems else 'success',message,changed)
+                            continue
                     ready=Handoff(self.store).summary(c)
                     label=f'{ready["pending"]} ready for manual upload' if ready['pending'] else 'Uploaded — confirmed by you'
                     if ready['removal_pending']:label+=f'; {ready["removal_pending"]} obsolete files to review'

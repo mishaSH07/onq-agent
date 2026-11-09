@@ -381,3 +381,21 @@ def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_productio
     assert store.rows('SELECT * FROM source_uploads') == []
     assert asyncio.run(run_pilot(store,course,browser)) == 4
     assert len(actions)==5
+
+def test_automatic_publish_runs_only_after_successful_sync_with_exact_opt_in(prepared):
+    from unittest.mock import AsyncMock
+    from onq.service import Service
+
+    store, course, _ = prepared
+    service = Service(store)
+    service.collector.collect = AsyncMock(return_value=(0,[]))
+    service.publish_job = AsyncMock(return_value=3)
+    store.set_setting('publishing_verified_projects',{course['id']:course['project']})
+    asyncio.run(service.run([course['id']],'sync','schedule'))
+    service.publish_job.assert_not_awaited()
+    store.update_course(course['id'],auto_publish_project=course['project'])
+    asyncio.run(service.run([course['id']],'sync','schedule'))
+    service.publish_job.assert_awaited_once()
+    store.update_course(course['id'],project='https://chatgpt.com/g/g-p-other/project')
+    asyncio.run(service.run([course['id']],'sync','schedule'))
+    assert service.publish_job.await_count==1

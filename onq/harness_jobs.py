@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from .browser import ActionNeeded
 from .compact_sources import compact_sources
-from .publisher import plan_replacement, project_url
+from .publisher import UploadNotSubmitted, plan_replacement, project_url
 from .store import digest,now
 
 class HarnessJobs:
@@ -78,7 +78,12 @@ class HarnessJobs:
             ).rowcount
         if not inserted:
             raise ActionNeeded('Another attempt already recorded this upload; reconcile before retrying.')
-        await browser.upload_source(project, self.store.root / backup, file['hash'], file['size'], limits)
+        try:
+            await browser.upload_source(project, self.store.root / backup, file['hash'], file['size'], limits)
+        except UploadNotSubmitted:
+            self.store.execute("DELETE FROM source_uploads WHERE project=? AND name=? AND job=? AND status='pending'",
+                               (*key, jid))
+            raise
         with self.store.connect() as db:
             updated = db.execute(
                 "UPDATE source_uploads SET status='owned',updated=? "
@@ -88,7 +93,7 @@ class HarnessJobs:
             raise ActionNeeded('The upload record changed during submission; review Sources.')
         return 'owned'
 
-    async def remove_staged(self, jid, course, name, browser, limits):
+    async def remove_staged(self, jid, course, name, browser, limits, also_remove=()):
         """Journal removal only when an owned obsolete Source has recoverable bytes."""
         job = self.validate(jid, course)
         desired = {file['upload_name'] for file in job['files']}
@@ -106,8 +111,11 @@ class HarnessJobs:
         names = await browser.inspect_sources(project)
         if name not in names:
             raise ActionNeeded('The owned Source was not found; reconcile before removal.')
+        planned = {name, *also_remove}
+        if not planned <= owned.keys() or planned & desired:
+            raise ActionNeeded('The planned removals do not match verified obsolete Sources.')
         relevant = {existing: record for existing, record in owned.items()
-                    if existing == name or existing in desired}
+                    if existing in planned or existing in desired}
         plan = plan_replacement([{'id': existing, 'name': existing} for existing in names],
                                 relevant, job['files'], limits)
         if sum(file['size'] for file in plan['upload']) + prior['size'] > limits['available_bytes']:
@@ -192,6 +200,63 @@ class HarnessJobs:
             ).rowcount
         if not updated:
             raise ActionNeeded('The rollback record changed; review Sources before continuing.')
+
+    async def publish_release(self, jid, course, browser, limits):
+        """Execute one planned release with the worker's browser lock held by the caller."""
+        course = self.store.course(course['id'])
+        if course is None:
+            raise ActionNeeded('The course is no longer configured.')
+        job = self.validate(jid, course)
+        project = job['project']
+        records = self.store.rows('SELECT * FROM source_uploads WHERE project=?', (project,))
+        if any(row['status'] in ('pending', 'removing', 'restoring') for row in records):
+            raise ActionNeeded('Reconcile the previous project operation before publishing.')
+        owned = {row['name']: row for row in records
+                 if row['course'] == course['id'] and row['status'] == 'owned'}
+        before = await browser.inspect_sources(project)
+        plan = self.plan(jid, course, project, [{'id': name, 'name': name} for name in before],
+                         owned, limits)
+        removals = [source['name'] for source in plan['remove']]
+        for name in removals:
+            prior = owned[name]
+            self.verified_backup(prior, name)
+            if prior['size'] > limits['max_file_bytes']:
+                raise ActionNeeded('A rollback backup exceeds the confirmed file size limit.')
+            await browser.verify_source(project, name, prior['hash'], prior['size'])
+        upload_bytes = sum(file['size'] for file in plan['upload'])
+        rollback_bytes = sum(owned[name]['size'] for name in removals)
+        if upload_bytes + rollback_bytes > limits['available_bytes']:
+            raise ActionNeeded('Available storage cannot cover both replacement and rollback.')
+        for file in job['files']:
+            if file['upload_name'] in before:
+                await browser.verify_source(project, file['upload_name'], file['hash'], file['size'])
+        removed = []
+        try:
+            for i, name in enumerate(removals):
+                await self.remove_staged(jid, course, name, browser, limits, removals[i+1:])
+                removed.append(name)
+            for file in plan['upload']:
+                await self.upload_staged(jid, course, file['upload_name'], browser, limits)
+        except ActionNeeded as exc:
+            for name in reversed(removed):
+                try:
+                    await self.restore_staged(jid, course, name, browser, limits)
+                except ActionNeeded as recovery:
+                    raise ActionNeeded(f'{exc} Rollback needs review: {recovery}') from exc
+            raise
+        expected = (set(before) - set(removals)) | {file['upload_name'] for file in job['files']}
+        if set(await browser.inspect_sources(project)) != expected:
+            raise ActionNeeded('The final project inventory does not match the release plan.')
+        for file in job['files']:
+            await browser.verify_source(project, file['upload_name'], file['hash'], file['size'])
+        current = self.store.course(course['id'])
+        if current is None:
+            raise ActionNeeded('The course changed before final verification.')
+        self.validate(jid, current)
+        with self.store.connect() as db:
+            db.execute("UPDATE releases SET cloud_status='verified' WHERE id=?", (job['release'],))
+            db.execute("UPDATE harness_jobs SET status='verified',updated=?,error='' WHERE id=?", (now(), jid))
+        return len(expected)
 
     def snapshot(self,c,release):
         source_root=(self.store.root/release['path']).resolve()

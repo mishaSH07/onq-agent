@@ -278,3 +278,50 @@ def test_removal_recovery_restores_backup_after_restart_and_refuses_duplicate(pr
     assert asyncio.run(restarted.restore_staged(replacement['id'],course,name,browser,limits)) == expected
     assert browser.upload_source.await_count == 2
     assert store.latest(course['id'])['cloud_status']=='pending'
+
+@pytest.mark.parametrize('fail',[False,True])
+def test_release_executor_replaces_or_restores_verified_sources(prepared,fail):
+    from onq.browser import ActionNeeded
+    from onq.publisher import UploadNotSubmitted
+
+    store, course, harness = prepared
+    original = harness.enqueue(course)
+    old = original['files'][0]['upload_name']
+    sources = {'unrelated.pdf'}
+    events = []
+
+    class Browser:
+        async def inspect_sources(self, project):
+            return sorted(sources)
+        async def verify_source(self, project, name, expected_hash, expected_size):
+            assert name in sources
+        async def upload_source(self, project, path, expected_hash, expected_size, limits):
+            events.append(('upload',path.name))
+            if fail and path.name == new:
+                raise UploadNotSubmitted('chooser did not open')
+            sources.add(path.name)
+        async def remove_source(self, project, name, expected_hash, expected_size, before):
+            assert set(before)==sources
+            events.append(('remove',name))
+            sources.remove(name)
+
+    browser = Browser()
+    limits = {'max_files':4,'max_file_bytes':100000,'available_bytes':100000}
+    new = None
+    asyncio.run(harness.upload_staged(original['id'],course,old,browser,limits))
+    store.ingest(course,'one','Lecture','https://example.test/one',b'# Replacement','lesson.md','lectures')
+    build(store,course)
+    replacement = harness.enqueue(course)
+    new = replacement['files'][0]['upload_name']
+    if fail:
+        with pytest.raises(ActionNeeded,match='chooser'):
+            asyncio.run(harness.publish_release(replacement['id'],course,browser,limits))
+        assert sources == {'unrelated.pdf',old}
+        assert events[-3:] == [('remove',old),('upload',new),('upload',old)]
+        assert store.latest(course['id'])['cloud_status']=='pending'
+    else:
+        asyncio.run(harness.publish_release(replacement['id'],course,browser,limits))
+        assert sources == {'unrelated.pdf',new}
+        assert events[-2:] == [('remove',old),('upload',new)]
+        assert store.latest(course['id'])['cloud_status']=='verified'
+    assert not store.setting('cloud_verified')

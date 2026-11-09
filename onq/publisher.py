@@ -61,6 +61,10 @@ def plan_replacement(remote, owned, files, limits):
     return {'remove': remove, 'upload': upload, 'preserve': preserve}
 
 
+class UploadNotSubmitted(ActionNeeded):
+    """The browser failed before any file bytes were handed to the upload control."""
+
+
 class Publisher:
     def __init__(self,store,browsers): self.store=store; self.browsers=browsers
 
@@ -189,6 +193,7 @@ class Publisher:
         add = page.get_by_role('button', name='Add sources', exact=True)
         dialog = page.get_by_role('dialog', name='Add sources', exact=True)
         upload = dialog.get_by_role('button', name='Upload', exact=True)
+        submitted = False
         try:
             if page.url != destination or await add.count() != 1:
                 raise ActionNeeded('The exact project upload control could not be confirmed.')
@@ -201,13 +206,16 @@ class Publisher:
             chooser = await event.value
             if page.url != destination:
                 raise ActionNeeded('The exact Sources destination changed before upload.')
+            submitted = True
             await chooser.set_files({
                 'name': name, 'mimeType': guess_type(name)[0] or 'application/octet-stream', 'buffer': data,
             }, timeout=30000)
             await page.get_by_role('button', name='Actions for ' + name, exact=True).wait_for(
                 state='visible', timeout=45000
             )
-        except PlaywrightTimeout as exc:
+        except (ActionNeeded, PlaywrightTimeout) as exc:
+            if not submitted:
+                raise UploadNotSubmitted('The Source upload stopped before file submission.') from exc
             raise ActionNeeded('The upload outcome is uncertain. Reconcile Sources before retrying.') from exc
         after = await self.inspect_sources(project)
         if set(after) != {*before, name}:

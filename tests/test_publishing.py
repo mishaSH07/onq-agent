@@ -40,3 +40,42 @@ def test_inline_sources_probe_rejects_different_project():
     browsers = SimpleNamespace(context=AsyncMock(return_value=SimpleNamespace(pages=[page])))
     with pytest.raises(ActionNeeded, match='destination'):
         asyncio.run(Publisher(None, browsers).open_sources('https://chatgpt.com/g/g-p-example/project'))
+
+def test_replacement_preflight_reserves_capacity_and_only_removes_verified_sources():
+    import pytest
+    from onq.browser import ActionNeeded
+    from onq.publisher import plan_replacement
+
+    remote = [{'id':'user-1','name':'original.pdf'},
+              {'id':'managed-1','name':'old.pdf'},
+              {'id':'managed-2','name':'same.md'}]
+    owned = {'managed-1': {'name':'old.pdf','hash':'old'},
+             'managed-2': {'name':'same.md','hash':'same'}}
+    files = [{'upload_name':'new.pdf','hash':'new','size':20},
+             {'upload_name':'same.md','hash':'same','size':5}]
+    limits = {'max_files':3,'max_file_bytes':25,'available_bytes':20}
+    assert plan_replacement(remote, owned, files, limits) == {
+        'remove':[remote[1]], 'upload':[files[0]], 'preserve':[remote[0],remote[2]]
+    }
+    with pytest.raises(ActionNeeded, match='storage'):
+        plan_replacement(remote, owned, files, {**limits,'available_bytes':19})
+    with pytest.raises(ActionNeeded, match='capacity'):
+        plan_replacement(remote, owned, files, {**limits,'available_bytes':None})
+    with pytest.raises(ActionNeeded, match='file size'):
+        plan_replacement(remote, owned, files, {**limits,'max_file_bytes':19})
+    with pytest.raises(ActionNeeded, match='file count'):
+        plan_replacement(remote, {'managed-2':owned['managed-2']}, files, limits)
+
+
+def test_replacement_preflight_rejects_unowned_name_and_changed_identity():
+    import pytest
+    from onq.browser import ActionNeeded
+    from onq.publisher import plan_replacement
+
+    remote = [{'id':'user-1','name':'next.pdf'}]
+    files = [{'upload_name':'next.pdf','hash':'next','size':1}]
+    limits = {'max_files':4,'max_file_bytes':10,'available_bytes':10}
+    with pytest.raises(ActionNeeded, match='ownership'):
+        plan_replacement(remote, {}, files, limits)
+    with pytest.raises(ActionNeeded, match='ownership'):
+        plan_replacement(remote, {'user-1':{'name':'old.pdf','hash':'old'}}, files, limits)

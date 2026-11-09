@@ -138,3 +138,15 @@ def test_compact_pdf_splits_without_losing_pages():
             for page in PdfReader(BytesIO(data)).pages] == [100,101,102,103]
     with pytest.raises(ValueError, match='four Sources'):
         pdf_parts('lectures', volumes*2, len(single))
+
+def test_replacement_plan_requires_exact_project_and_intact_snapshot(prepared):
+    store, course, harness = prepared
+    job = harness.enqueue(course)
+    limits = {'max_files':4,'max_file_bytes':1048576,'available_bytes':1048576}
+    assert harness.plan(job['id'],course,job['project'],[],{},limits)['upload'] == job['files']
+    with pytest.raises(ValueError,match='exact saved project'):
+        harness.plan(job['id'],course,'https://chatgpt.com/g/g-p-other/project',[],{},limits)
+    path = store.root/job['path']/job['files'][0]['upload_name']
+    path.write_bytes(b'damaged')
+    with pytest.raises(ValueError,match='hash'):
+        harness.plan(job['id'],course,job['project'],[],{},limits)

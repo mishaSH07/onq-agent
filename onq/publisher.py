@@ -14,6 +14,47 @@ def project_url(url):
         raise ValueError('Use the actual https://chatgpt.com/g/g-p-…/project URL.')
     return url.rstrip('/') if url.rstrip('/').endswith('/project') else url.rstrip('/')+'/project'
 
+def plan_replacement(remote, owned, files, limits):
+    """Plan from an exact project inventory and prior independently verified ownership."""
+    max_files, max_file_bytes, available_bytes = (
+        limits.get(key) for key in ('max_files', 'max_file_bytes', 'available_bytes')
+    )
+    if any(type(value) is not int or value < 0
+           for value in (max_files, max_file_bytes, available_bytes)):
+        raise ActionNeeded('Confirm project and account capacity before replacing Sources.')
+    by_name = {source['name']: source for source in remote}
+    ids = {source['id'] for source in remote}
+    if len(ids) != len(remote) or len(by_name) != len(remote) or not all(ids):
+        raise ActionNeeded('Source identities are ambiguous; refresh the project inventory.')
+    wanted = {file['upload_name']: file for file in files}
+    if not wanted or len(wanted) != len(files):
+        raise ActionNeeded('The prepared release has missing or duplicate upload names.')
+
+    remove, preserve = [], []
+    for source in remote:
+        prior = owned.get(source['id'])
+        desired = wanted.get(source['name'])
+        if prior is not None and (prior['name'] != source['name'] or not prior['hash']):
+            raise ActionNeeded('Source ownership no longer matches the current inventory.')
+        if desired is not None:
+            if prior is None or prior['hash'] != desired['hash']:
+                raise ActionNeeded('Cannot confirm ownership of an existing upload name.')
+            preserve.append(source)
+        elif prior is not None:
+            remove.append(source)
+        else:
+            preserve.append(source)
+
+    upload = [file for file in files if file['upload_name'] not in by_name]
+    if len(preserve) + len(upload) > min(max_files, 4):
+        raise ActionNeeded('The resulting project would exceed its file count limit.')
+    if any(type(file['size']) is not int or not 0 < file['size'] <= max_file_bytes for file in files):
+        raise ActionNeeded('A prepared Source exceeds the confirmed file size limit.')
+    if sum(file['size'] for file in upload) > available_bytes:
+        raise ActionNeeded('Available account storage is insufficient for the new Sources.')
+    return {'remove': remove, 'upload': upload, 'preserve': preserve}
+
+
 class Publisher:
     def __init__(self,store,browsers): self.store=store; self.browsers=browsers
 

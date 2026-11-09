@@ -4,7 +4,7 @@ import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from .compact_sources import compact_sources
-from .publisher import project_url
+from .publisher import plan_replacement, project_url
 from .store import digest,now
 
 class HarnessJobs:
@@ -29,9 +29,17 @@ class HarnessJobs:
         folder=(self.store.root/job['path']).resolve()
         if not folder.is_relative_to(self.store.root):raise ValueError('Job is outside the library')
         for f in job['files']:
-            if Path(f['upload_name']).name!=f['upload_name'] or digest((folder/f['upload_name']).read_bytes())!=f['hash']:
+            path = (folder / f['upload_name']).resolve()
+            if (Path(f['upload_name']).name != f['upload_name'] or path.parent != folder
+                    or path.stat().st_size != f['size'] or digest(path.read_bytes()) != f['hash']):
                 raise ValueError('Prepared job hash mismatch; no desktop actions allowed')
         return job
+
+    def plan(self, jid, course, project, remote, owned, limits):
+        job = self.validate(jid, course)
+        if project != job['project'] or job.get('format') != 'compact-v1':
+            raise ValueError('Replacement requires the exact saved project and a compact snapshot.')
+        return plan_replacement(remote, owned, job['files'], limits)
 
     def snapshot(self,c,release):
         source_root=(self.store.root/release['path']).resolve()

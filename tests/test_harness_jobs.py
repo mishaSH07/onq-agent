@@ -345,8 +345,8 @@ def test_worker_publish_requires_exact_project_pilot_record(prepared,monkeypatch
     assert store.course(course['id'])['cloud_status']=='Verified'
     assert not store.setting('cloud_verified')
 
-@pytest.mark.parametrize('review_pending', [False,True])
-def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_production(prepared,review_pending):
+@pytest.mark.parametrize('review_pending,restore_interrupted', [(False,False),(True,False),(False,True)])
+def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_production(prepared,review_pending,restore_interrupted):
     from onq.browser import ActionNeeded
     from onq.publishing_pilot import pilot_upload_status, review_pilot_upload, run_pilot
 
@@ -371,6 +371,8 @@ def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_productio
                 raise ActionNeeded('upload outcome uncertain')
             sources.add(path.name)
             actions.append(('upload',path.name))
+            if restore_interrupted and len(actions)==3:
+                raise ActionNeeded('restore verification interrupted')
         async def remove_source(self, project, name, expected_hash, expected_size, before):
             assert name.startswith('onqa-pilot') and set(before)==sources
             sources.remove(name)
@@ -394,6 +396,21 @@ def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_productio
         sources.remove(pending)
         assert asyncio.run(review_pilot_upload(store,course,browser,pending)) == 'absent-reviewed'
         assert pilot_upload_status(store) == {'name':pending,'status':'absent-reviewed'}
+    if restore_interrupted:
+        with pytest.raises(ActionNeeded, match='restore verification interrupted'):
+            asyncio.run(run_pilot(store,course,browser))
+        marked, = sources - originals
+        assert pilot_upload_status(store) == {'name':marked,'status':'restoring'}
+        assert asyncio.run(review_pilot_upload(store,course,browser,marked)) == 'reconciled'
+        assert pilot_upload_status(store) == {'name':marked,'status':'reconciled'}
+        with pytest.raises(ActionNeeded, match='Remove only'):
+            asyncio.run(review_pilot_upload(store,course,browser,marked))
+        sources.remove(marked)
+        assert asyncio.run(review_pilot_upload(store,course,browser,marked)) == 'restart-ready'
+        assert pilot_upload_status(store) is None
+        assert len(actions)==3
+        assert store.setting('publishing_verified_projects') is None
+        return
     result = asyncio.run(run_pilot(store,course,browser))
     assert result == 4
     assert originals < sources

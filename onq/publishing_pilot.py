@@ -1,5 +1,6 @@
 """One-course live pilot using a separate archive and operation journal."""
 import asyncio
+import json
 import sqlite3
 from contextlib import closing
 from types import SimpleNamespace
@@ -29,8 +30,8 @@ def pilot_upload_status(store):
         with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.2)) as db:
             rows = db.execute(
                 "SELECT name,status FROM source_uploads WHERE project=? "
-                "AND status IN ('pending','reconciled','absent-reviewed') "
-                "AND NOT EXISTS (SELECT 1 FROM settings WHERE key='pilot_first_name')",
+                "AND course=(SELECT json_extract(value,'$') FROM settings WHERE key='pilot_course') "
+                "AND status IN ('pending','reconciled','absent-reviewed','restoring')",
                 (PILOT_PROJECT,)
             ).fetchall()
     except sqlite3.Error:
@@ -41,6 +42,33 @@ def pilot_upload_status(store):
     return {'name': name, 'status': status} if name.startswith('onqa-pilot') else None
 
 
+async def reconcile_pilot_restore(pilot, browser, cid, name):
+    rows = pilot.rows(
+        "SELECT u.hash,u.size,u.backup,r.baseline FROM source_uploads u JOIN source_removals r "
+        "ON u.project=r.project AND u.name=r.name "
+        "WHERE u.project=? AND u.course=? AND u.name=? AND u.status='restoring'",
+        (PILOT_PROJECT, cid, name)
+    )
+    expected = ORIGINALS | {name}
+    if len(rows) != 1 or set(json.loads(rows[0]['baseline'])) != expected:
+        raise ActionNeeded('The synthetic restore does not match the recorded baseline.')
+    prior = rows[0]
+    HarnessJobs(pilot).verified_backup(prior, name)
+    if set(await browser.inspect_sources(PILOT_PROJECT)) != expected:
+        raise ActionNeeded('The restored pilot inventory has not been confirmed.')
+    await browser.verify_source(PILOT_PROJECT, name, prior['hash'], prior['size'])
+    with pilot.connect() as db:
+        changed = db.execute(
+            "UPDATE source_uploads SET status='reconciled',updated=? "
+            "WHERE project=? AND course=? AND name=? AND status='restoring'",
+            (now(), PILOT_PROJECT, cid, name)
+        ).rowcount
+        if not changed:
+            raise ActionNeeded('The pilot restore record changed during verification.')
+        db.execute("INSERT OR REPLACE INTO settings VALUES ('pilot_restore_readback_verified','true')")
+    return 'reconciled'
+
+
 async def review_pilot_upload(store, course, browser, name):
     """Reconcile the first synthetic upload without claiming deletion ownership."""
     check_pilot_course(course)
@@ -49,8 +77,22 @@ async def review_pilot_upload(store, course, browser, name):
         raise ActionNeeded('No pilot journal exists to review.')
     pilot = Store(folder / 'state', folder / 'library')
     cid = pilot.setting('pilot_course')
-    if not cid or pilot.setting('pilot_first_name') or not name.startswith('onqa-pilot'):
-        raise ActionNeeded('Only the pending first synthetic upload can be reviewed here.')
+    if not cid or not name.startswith('onqa-pilot'):
+        raise ActionNeeded('Only the marked synthetic Source can be reviewed here.')
+    first_name = pilot.setting('pilot_first_name')
+    if first_name:
+        if first_name != name:
+            raise ActionNeeded('The selected Source does not match the synthetic restore.')
+        if pilot.setting('pilot_restore_readback_verified'):
+            if set(await browser.inspect_sources(PILOT_PROJECT)) != ORIGINALS:
+                raise ActionNeeded('Remove only the reconciled synthetic Source before restarting the pilot.')
+            with pilot.connect() as db:
+                db.execute(
+                    "DELETE FROM settings WHERE key IN ('pilot_course','pilot_first_name',"
+                    "'pilot_restore_readback_verified','pilot_rollback_verified','pilot_completed')"
+                )
+            return 'restart-ready'
+        return await reconcile_pilot_restore(pilot, browser, cid, name)
     pending = pilot.rows(
         "SELECT job,name,hash,size,status FROM source_uploads WHERE project=? AND course=? AND status IN ('pending','reconciled')",
         (PILOT_PROJECT, cid)

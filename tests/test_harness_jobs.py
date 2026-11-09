@@ -348,7 +348,7 @@ def test_worker_publish_requires_exact_project_pilot_record(prepared,monkeypatch
 @pytest.mark.parametrize('review_pending', [False,True])
 def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_production(prepared,review_pending):
     from onq.browser import ActionNeeded
-    from onq.publishing_pilot import review_pilot_upload, run_pilot
+    from onq.publishing_pilot import pilot_upload_status, review_pilot_upload, run_pilot
 
     store, course, _ = prepared
     originals = {'assignments.pdf','cisc204master.md','lecturesandinfo.pdf'}
@@ -381,16 +381,19 @@ def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_productio
         with pytest.raises(ActionNeeded, match='uncertain'):
             asyncio.run(run_pilot(store,course,browser))
         pending, = interrupted
+        assert pilot_upload_status(store) == {'name':pending,'status':'pending'}
         sources.add('unexpected.pdf')
         with pytest.raises(ActionNeeded, match='inventory'):
             asyncio.run(review_pilot_upload(store,course,browser,pending))
         sources.remove('unexpected.pdf')
         sources.add(pending)
         assert asyncio.run(review_pilot_upload(store,course,browser,pending)) == 'reconciled'
+        assert pilot_upload_status(store) == {'name':pending,'status':'reconciled'}
         with pytest.raises(ActionNeeded, match='ownership'):
             asyncio.run(run_pilot(store,course,browser))
         sources.remove(pending)
         assert asyncio.run(review_pilot_upload(store,course,browser,pending)) == 'absent-reviewed'
+        assert pilot_upload_status(store) == {'name':pending,'status':'absent-reviewed'}
     result = asyncio.run(run_pilot(store,course,browser))
     assert result == 4
     assert originals < sources

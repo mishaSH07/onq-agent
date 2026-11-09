@@ -1,5 +1,7 @@
 """One-course live pilot using a separate archive and operation journal."""
 import asyncio
+import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -17,6 +19,26 @@ ORIGINALS = {'assignments.pdf', 'cisc204master.md', 'lecturesandinfo.pdf'}
 def check_pilot_course(course):
     if not course.get('project') or project_url(course['project']) != PILOT_PROJECT:
         raise ActionNeeded('The scoped pilot is limited to the existing CISC 204 project.')
+
+
+def pilot_upload_status(store):
+    path = store.state / 'publishing-pilot' / 'state' / 'library.sqlite3'
+    if not path.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=0.2)) as db:
+            rows = db.execute(
+                "SELECT name,status FROM source_uploads WHERE project=? "
+                "AND status IN ('pending','reconciled','absent-reviewed') "
+                "AND NOT EXISTS (SELECT 1 FROM settings WHERE key='pilot_first_name')",
+                (PILOT_PROJECT,)
+            ).fetchall()
+    except sqlite3.Error:
+        return None
+    if len(rows) != 1:
+        return None
+    name, status = rows[0]
+    return {'name': name, 'status': status} if name.startswith('onqa-pilot') else None
 
 
 async def review_pilot_upload(store, course, browser, name):

@@ -6,7 +6,7 @@ import {api} from './api';
 import {HandoffPanel} from './HandoffPanel';
 
 type Schedule={kind:string,time:string,weekday:number,hours:number,timezone:string};
-type Publishing={eligible:boolean,automatic:boolean,pilot_available:boolean,local_release:string|null,verified_release:string|null,last_verified:string|null,staged_count:number|null};
+type Publishing={eligible:boolean,automatic:boolean,pilot_available:boolean,pilot_upload?:{name:string,status:string}|null,local_release:string|null,verified_release:string|null,last_verified:string|null,staged_count:number|null};
 type Course={publishing?:Publishing,handoff?:{pending:number,total:number,reported:number,removal_pending:number},id:string,name:string,semester:string,enabled:boolean,org_id:string,project:string,schedule:Schedule|null,next_run:string|null,last_check:string|null,local_status:string,cloud_status:string,new_count:number};
 type Run={id:string,course:string,stage:string,status:string,message:string,started:string,changed:number};
 type HarnessJob={id:string,course_name:string,status:string,trigger:string,created:string,error:string};
@@ -73,9 +73,20 @@ function App(){
     {c.publishing?.local_release!==c.publishing?.verified_release&&<small>{c.publishing?.staged_count==null?'No compact snapshot staged':`${c.publishing.staged_count} files in pending release`}</small>}
     {sourceChecks[c.id]?.project===c.project&&<small>{sourceChecks[c.id].count} visible file Sources at last check</small>}
     {state.active?.course===c.name&&<small>{state.active.stage}</small>}
+    {c.publishing?.pilot_upload&&<small>
+     {c.publishing.pilot_upload.status==='reconciled'
+      ? `Remove only the synthetic Source ${c.publishing.pilot_upload.name}, then review the pilot upload.`
+      : c.publishing.pilot_upload.status==='absent-reviewed'
+       ? 'Synthetic upload reviewed. Ready for one retry.'
+       : `Synthetic upload needs review: ${c.publishing.pilot_upload.name}`}
+    </small>}
    </div>
    <div className="button-row">
-    {c.publishing?.pilot_available&&!c.publishing.eligible&&<button disabled={busy} onClick={()=>action(()=>api(`/courses/${c.id}/chatgpt/pilot`,'POST'),'Synthetic CISC 204 pilot queued. Follow progress in Activity.')}>Run pilot</button>}
+    {c.publishing?.pilot_upload&&c.publishing.pilot_upload.status!=='absent-reviewed'&&<button disabled={busy} onClick={()=>action(
+     ()=>api(`/courses/${c.id}/chatgpt/pilot/review`,'POST',{name:c.publishing!.pilot_upload!.name}),
+     'Synthetic upload reviewed. Check its status before rerunning the pilot.'
+    )}>Review pilot upload</button>}
+    {c.publishing?.pilot_available&&!c.publishing.eligible&&<button disabled={busy||!!(c.publishing.pilot_upload&&c.publishing.pilot_upload.status!=='absent-reviewed')} onClick={()=>action(()=>api(`/courses/${c.id}/chatgpt/pilot`,'POST'),'Synthetic CISC 204 pilot queued. Follow progress in Activity.')}>Run pilot</button>}
     <button disabled={busy||!c.publishing?.eligible||!c.publishing.local_release} onClick={()=>run('publish',c)}>Publish now</button>
     <label className="check-label"><input type="checkbox" checked={!!c.publishing?.automatic} disabled={busy||!c.publishing?.eligible} onChange={e=>action(()=>api(`/courses/${c.id}/chatgpt/automatic`,'PATCH',{enabled:e.target.checked}))}/> Publish after sync</label>
     <button disabled={busy} onClick={()=>action(()=>api(`/courses/${c.id}/chatgpt/login`,'POST'),'Sign in in dedicated Chrome, then use its menu to exit before checking Sources.')}>Open dedicated Chrome</button>

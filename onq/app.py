@@ -15,7 +15,7 @@ from .browser import ActionNeeded, SignInNeeded
 from .version import PROTOCOL_VERSION,APP_VERSION
 from .handoff import Handoff
 from .harness_jobs import HarnessJobs
-from .publishing_pilot import PILOT_PROJECT, check_pilot_course, review_pilot_upload
+from .publishing_pilot import PILOT_PROJECT, check_pilot_course, pilot_upload_status, review_pilot_upload
 from .browser import chrome_executable
 import subprocess
 
@@ -73,6 +73,7 @@ def publishing_state(c, jobs):
     staged = next((job for job in matching if job['release'] == local), None)
     return {'eligible': service.publishing_verified(c), 'automatic': service.automatic_publishing(c),
             'pilot_available': project == PILOT_PROJECT, 'local_release': local,
+            'pilot_upload': pilot_upload_status(store) if project == PILOT_PROJECT else None,
             'verified_release': verified['release'] if verified else None,
             'last_verified': verified['updated'] if verified else None,
             'staged_count': len(staged['files']) if staged else None}

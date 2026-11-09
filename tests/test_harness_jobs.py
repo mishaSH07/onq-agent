@@ -150,3 +150,59 @@ def test_replacement_plan_requires_exact_project_and_intact_snapshot(prepared):
     path.write_bytes(b'damaged')
     with pytest.raises(ValueError,match='hash'):
         harness.plan(job['id'],course,job['project'],[],{},limits)
+
+def test_interrupted_source_upload_reconciles_bytes_without_reupload_or_ownership(prepared):
+    from unittest.mock import AsyncMock, Mock
+    from onq.browser import ActionNeeded
+
+    store, course, harness = prepared
+    job = harness.enqueue(course)
+    file = job['files'][0]
+    name = file['upload_name']
+    browser = Mock(inspect_sources=AsyncMock(return_value=[]),
+                   upload_source=AsyncMock(side_effect=ActionNeeded('timed out')),
+                   verify_source=AsyncMock())
+    limits = {'max_files':4,'max_file_bytes':100000,'available_bytes':100000}
+    with pytest.raises(ActionNeeded,match='timed out'):
+        asyncio.run(harness.upload_staged(job['id'],course,name,browser,limits))
+    restarted = HarnessJobs(Store(store.state,store.root))
+    with pytest.raises(ActionNeeded,match='outcome'):
+        asyncio.run(restarted.upload_staged(job['id'],course,name,browser,limits))
+    browser.inspect_sources.return_value=[name]
+    assert asyncio.run(restarted.upload_staged(job['id'],course,name,browser,limits)) == 'reconciled'
+    browser.upload_source.assert_awaited_once()
+    browser.verify_source.assert_awaited_once_with(job['project'],name,file['hash'],file['size'])
+    assert not store.setting('cloud_verified')
+    assert store.latest(course['id'])['cloud_status']=='pending'
+
+
+def test_source_upload_never_adopts_preexisting_name(prepared):
+    from unittest.mock import AsyncMock, Mock
+    from onq.browser import ActionNeeded
+
+    store, course, harness = prepared
+    job = harness.enqueue(course)
+    name = job['files'][0]['upload_name']
+    browser = Mock(inspect_sources=AsyncMock(return_value=[name]),upload_source=AsyncMock())
+    with pytest.raises(ActionNeeded,match='already exists'):
+        asyncio.run(harness.upload_staged(job['id'],course,name,browser,{}))
+    browser.upload_source.assert_not_awaited()
+    assert store.rows('SELECT * FROM source_uploads') == []
+
+def test_successful_source_upload_records_backup_and_reuses_owned_file(prepared):
+    from unittest.mock import AsyncMock, Mock
+
+    store, course, harness = prepared
+    job = harness.enqueue(course)
+    file = job['files'][0]
+    name = file['upload_name']
+    browser = Mock(inspect_sources=AsyncMock(side_effect=[[],[name]]),
+                   upload_source=AsyncMock(),verify_source=AsyncMock())
+    limits = {'max_files':4,'max_file_bytes':100000,'available_bytes':100000}
+    assert asyncio.run(harness.upload_staged(job['id'],course,name,browser,limits)) == 'owned'
+    assert asyncio.run(harness.upload_staged(job['id'],course,name,browser,limits)) == 'owned'
+    row, = store.rows('SELECT * FROM source_uploads')
+    assert (row['project'],row['job'],row['status']) == (job['project'],job['id'],'owned')
+    assert digest((store.root/row['backup']).read_bytes()) == file['hash']
+    browser.upload_source.assert_awaited_once()
+    browser.verify_source.assert_awaited_once()

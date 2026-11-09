@@ -3,6 +3,7 @@ import json
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from .browser import ActionNeeded
 from .compact_sources import compact_sources
 from .publisher import plan_replacement, project_url
 from .store import digest,now
@@ -40,6 +41,52 @@ class HarnessJobs:
         if project != job['project'] or job.get('format') != 'compact-v1':
             raise ValueError('Replacement requires the exact saved project and a compact snapshot.')
         return plan_replacement(remote, owned, job['files'], limits)
+
+    async def upload_staged(self, jid, course, name, browser, limits):
+        """Journal one upload; only a fully observed submission can establish ownership."""
+        job = self.validate(jid, course)
+        files = [file for file in job['files'] if file['upload_name'] == name]
+        if job.get('format') != 'compact-v1' or len(files) != 1:
+            raise ActionNeeded('The upload must name one Source in the current compact snapshot.')
+        file = files[0]
+        project = job['project']
+        key = (project, name)
+        rows = self.store.rows('SELECT * FROM source_uploads WHERE project=? AND name=?', key)
+        names = await browser.inspect_sources(project)
+        if rows:
+            prior = rows[0]
+            if (prior['course'], prior['hash'], prior['size']) != (course['id'], file['hash'], file['size']):
+                raise ActionNeeded('The Source upload record conflicts with the staged bytes.')
+            if name not in names:
+                raise ActionNeeded('The previous upload outcome is unresolved; review Sources before retrying.')
+            await browser.verify_source(project, name, file['hash'], file['size'])
+            if prior['status'] == 'pending':
+                self.store.execute(
+                    "UPDATE source_uploads SET status='reconciled',updated=? "
+                    "WHERE project=? AND name=? AND status='pending'", (now(), *key)
+                )
+                return 'reconciled'
+            return prior['status']
+        if name in names:
+            raise ActionNeeded('This Source name already exists without an app upload record.')
+        plan_replacement([{'id': existing, 'name': existing} for existing in names], {}, files, limits)
+        backup = Path(job['path']) / name
+        with self.store.connect() as db:
+            inserted = db.execute(
+                'INSERT OR IGNORE INTO source_uploads VALUES (?,?,?,?,?,?,?,?,?)',
+                (*key, course['id'], jid, file['hash'], file['size'], str(backup), 'pending', now())
+            ).rowcount
+        if not inserted:
+            raise ActionNeeded('Another attempt already recorded this upload; reconcile before retrying.')
+        await browser.upload_source(project, self.store.root / backup, file['hash'], file['size'], limits)
+        with self.store.connect() as db:
+            updated = db.execute(
+                "UPDATE source_uploads SET status='owned',updated=? "
+                "WHERE project=? AND name=? AND status='pending'", (now(), *key)
+            ).rowcount
+        if not updated:
+            raise ActionNeeded('The upload record changed during submission; review Sources.')
+        return 'owned'
 
     def snapshot(self,c,release):
         source_root=(self.store.root/release['path']).resolve()

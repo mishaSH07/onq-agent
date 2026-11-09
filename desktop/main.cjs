@@ -7,7 +7,7 @@ async function ready(){
  let response;
  try{response=await fetch(base+'/api/health',{signal:AbortSignal.timeout(1500)});}catch{return false;}
  const data=await response.json().catch(()=>({}));
- if(!response.ok||data.application!=='onq-library'||data.protocol!==2||data.version!=='0.4.1')throw Error('An older or incompatible worker is already running. Wait for its sync to finish, stop it with stop-worker.ps1, then reopen onQ Library. Your library is preserved.');
+ if(!response.ok||data.application!=='onq-library'||data.protocol!==2||data.version!==app.getVersion())throw Error('An older or incompatible worker is already running. Wait for its sync to finish, stop it with stop-worker.ps1, then reopen onQ Library. Your library is preserved.');
  return true;
 }
 async function launch(){

@@ -92,3 +92,49 @@ def test_reenqueue_repairs_corrupt_snapshot_without_overwriting_it(prepared):
     assert damaged.read_bytes()==b'altered'
     assert h.validate(repaired['id'],c)
     assert len(h.list())==1
+
+def test_queue_stages_compact_sources_without_changing_local_release(prepared):
+    from io import BytesIO
+    from pypdf import PdfReader, PdfWriter
+    import json
+
+    store, c, h = prepared
+    for category, width in [('lectures', 100), ('course-info', 200),
+                            ('assignments', 300), ('practice-tests', 400), ('solutions', 500)]:
+        stream = BytesIO()
+        with PdfWriter() as writer:
+            writer.add_blank_page(width=width, height=200)
+            writer.write(stream)
+        store.ingest(c, category, category, 'https://example.test/'+category,
+                     stream.getvalue(), category+'.pdf', category)
+    release, _ = build(store, c)
+    manifest = json.loads(release['manifest'])
+    job = h.enqueue(c)
+    staged = {f['name']:store.root/job['path']/f['upload_name'] for f in job['files']}
+    assert set(staged) == {'master.md','lectures-and-info.pdf','assignments-and-tests.pdf'}
+    assert 'Content' in staged['master.md'].read_text(encoding='utf-8')
+    assert 'lectures-and-info.pdf' in staged['master.md'].read_text(encoding='utf-8')
+    assert [int(p.mediabox.width) for p in PdfReader(staged['lectures-and-info.pdf']).pages] == [200,100]
+    assert [int(p.mediabox.width) for p in PdfReader(staged['assignments-and-tests.pdf']).pages] == [300,400,500]
+    assert all(digest((store.root/release['path']/f['name']).read_bytes()) == f['hash']
+               for f in manifest['files'])
+
+def test_compact_pdf_splits_without_losing_pages():
+    from io import BytesIO
+    from pypdf import PdfReader, PdfWriter
+    from onq.compact_sources import pdf_parts
+
+    volumes = []
+    for n in range(4):
+        stream = BytesIO()
+        with PdfWriter() as writer:
+            writer.add_blank_page(width=100+n, height=200)
+            writer.write(stream)
+        volumes.append((f'lectures-{n}.pdf', stream.getvalue()))
+    _, single, _ = pdf_parts('lectures', volumes[:2], 10000)[0]
+    result = pdf_parts('lectures', volumes, len(single))
+    assert [name for name, _, _ in result] == ['lectures-01.pdf', 'lectures-02.pdf']
+    assert [int(page.mediabox.width) for _, data, _ in result
+            for page in PdfReader(BytesIO(data)).pages] == [100,101,102,103]
+    with pytest.raises(ValueError, match='four Sources'):
+        pdf_parts('lectures', volumes*2, len(single))

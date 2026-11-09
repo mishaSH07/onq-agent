@@ -2,6 +2,8 @@
 import json
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from .compact_sources import compact_sources
 from .publisher import project_url
 from .store import digest,now
 
@@ -32,22 +34,24 @@ class HarnessJobs:
         return job
 
     def snapshot(self,c,release):
-        files=json.loads(release['manifest'])['files']
         source_root=(self.store.root/release['path']).resolve()
         if not source_root.is_relative_to(self.store.root):raise ValueError('Bundle is outside the library')
-        prepared=[]
-        for f in files:
-            if Path(f['name']).name!=f['name']:raise ValueError('Invalid bundle name')
-            source=source_root/f['name']
-            if digest(source.read_bytes())!=f['hash']:raise ValueError('Bundle hash mismatch; rebuild before uploading')
-            prepared.append({**f,'upload_name':f'onqa-{c["id"][:8]}-{f["hash"][:12]}-{f["name"]}'})
-        relative=Path('Harness Queue')/c['id']/uuid.uuid4().hex
-        folder=self.store.root/relative;folder.mkdir(parents=True)
-        for f in prepared:
-            data=(source_root/f['name']).read_bytes()
-            if digest(data)!=f['hash']:raise ValueError('Bundle hash changed during preparation')
-            (folder/f['upload_name']).write_bytes(data)
-        payload={'course_name':c['name'],'path':str(relative),'files':prepared}
+        max_bytes = int(self.store.setting('max_pdf_mb')) * 1024 * 1024
+        sources = compact_sources(source_root, json.loads(release['manifest']), max_bytes)
+        prepared = []
+        relative = Path('Harness Queue') / c['id'] / uuid.uuid4().hex
+        folder = self.store.root / relative
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=folder.parent) as temporary:
+            staging = Path(temporary) / 'snapshot'
+            staging.mkdir()
+            for name, data in sources:
+                sha = digest(data)
+                upload_name = f'onqa-{c["id"][:8]}-{sha[:12]}-{name}'
+                (staging / upload_name).write_bytes(data)
+                prepared.append({'name': name, 'hash': sha, 'size': len(data), 'upload_name': upload_name})
+            staging.rename(folder)
+        payload = {'course_name': c['name'], 'path': str(relative), 'files': prepared, 'format': 'compact-v1'}
         return payload
 
     def enqueue(self,c,trigger='manual'):
@@ -62,12 +66,15 @@ class HarnessJobs:
             db.execute("UPDATE harness_jobs SET status='superseded',updated=? WHERE course=? AND status IN ('waiting-configuration','queued','needs-auth') AND (project<>? OR release<>?)",(now(),c['id'],project,release['id']))
             row=db.execute('SELECT * FROM harness_jobs WHERE course=? AND project=? AND release=?',(c['id'],project,release['id'])).fetchone()
             if row:
-                try:self.validate(row['id'],c)
+                try:
+                    job = self.validate(row['id'], c)
+                    if job.get('format') != 'compact-v1':
+                        raise ValueError('Prepare a compact snapshot of the existing release.')
                 except (ValueError,OSError):
                     previous=json.loads(row['data']);payload=self.snapshot(c,release)
                     payload['previous_paths']=previous.get('previous_paths',[])+[previous['path']]
                     db.execute("UPDATE harness_jobs SET data=?,status='waiting-configuration',updated=?,error=? WHERE id=?",
-                      (json.dumps(payload),now(),'Prepared snapshot repaired; no cloud upload attempted.',row['id']))
+                      (json.dumps(payload),now(),'Prepared compact snapshot; no cloud upload attempted.',row['id']))
                     row=db.execute('SELECT * FROM harness_jobs WHERE id=?',(row['id'],)).fetchone()
                 if row['status']=='superseded':
                     db.execute("UPDATE harness_jobs SET status='waiting-configuration',updated=? WHERE id=?",(now(),row['id']))

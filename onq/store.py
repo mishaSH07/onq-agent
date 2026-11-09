@@ -70,6 +70,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS source_uploads(project TEXT NOT NULL, name TEXT NOT NULL,
               course TEXT NOT NULL, job TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL,
               backup TEXT NOT NULL, status TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(project,name));
+            CREATE TABLE IF NOT EXISTS source_removals(project TEXT NOT NULL, name TEXT NOT NULL,
+              replacement_job TEXT NOT NULL, baseline TEXT NOT NULL, PRIMARY KEY(project,name));
             CREATE TABLE IF NOT EXISTS manual_pending(course TEXT,project TEXT,name TEXT,PRIMARY KEY(course,project,name));
             CREATE TABLE IF NOT EXISTS handoff_tickets(id TEXT PRIMARY KEY,course TEXT,project TEXT,data TEXT,created TEXT);
             CREATE TABLE IF NOT EXISTS manual_receipts(course TEXT,project TEXT,name TEXT,hash TEXT,confirmed TEXT,

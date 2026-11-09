@@ -102,11 +102,7 @@ class HarnessJobs:
         prior = owned.get(name)
         if prior is None:
             raise ActionNeeded('App ownership is absent or a previous removal needs reconciliation.')
-        backup = (self.store.root / prior['backup']).resolve()
-        if (not backup.is_relative_to(self.store.root) or backup.name != name
-                or not backup.is_file() or backup.stat().st_size != prior['size']
-                or digest(backup.read_bytes()) != prior['hash']):
-            raise ActionNeeded('The rollback backup is missing or does not match.')
+        self.verified_backup(prior, name)
         names = await browser.inspect_sources(project)
         if name not in names:
             raise ActionNeeded('The owned Source was not found; reconcile before removal.')
@@ -124,8 +120,10 @@ class HarnessJobs:
                 "UPDATE source_uploads SET status='removing',updated=? "
                 "WHERE project=? AND name=? AND course=? AND status='owned'", (now(), *key)
             ).rowcount
-        if not updated:
-            raise ActionNeeded('The Source ownership record changed before removal.')
+            if not updated:
+                raise ActionNeeded('The Source ownership record changed before removal.')
+            db.execute('INSERT OR REPLACE INTO source_removals VALUES (?,?,?,?)',
+                       (project, name, jid, json.dumps(names)))
         await browser.remove_source(project, name, prior['hash'], prior['size'], names)
         with self.store.connect() as db:
             updated = db.execute(
@@ -134,6 +132,66 @@ class HarnessJobs:
             ).rowcount
         if not updated:
             raise ActionNeeded('The removal record changed; review Sources before continuing.')
+
+    def verified_backup(self, prior, name):
+        backup = (self.store.root / prior['backup']).resolve()
+        if (not backup.is_relative_to(self.store.root) or backup.name != name
+                or not backup.is_file() or backup.stat().st_size != prior['size']
+                or digest(backup.read_bytes()) != prior['hash']):
+            raise ActionNeeded('The rollback backup is missing or does not match.')
+        return backup
+
+    async def restore_staged(self, jid, course, name, browser, limits):
+        """Restore a journaled removal only against its exact prior inventory."""
+        job = self.get(jid)
+        saved = self.store.course(course['id'])
+        if (saved is None or job['course'] != saved['id']
+                or job['project'] != project_url(saved['project'])):
+            raise ActionNeeded('The rollback destination no longer matches the saved project.')
+        project = job['project']
+        key = (project, name, saved['id'])
+        rows = self.store.rows(
+            'SELECT u.*,r.baseline FROM source_uploads u JOIN source_removals r '
+            'ON u.project=r.project AND u.name=r.name '
+            'WHERE u.project=? AND u.name=? AND u.course=? AND r.replacement_job=?', (*key, jid)
+        )
+        if not rows:
+            raise ActionNeeded('No matching rollback record exists.')
+        prior = rows[0]
+        status = prior['status']
+        backup = self.verified_backup(prior, name)
+        baseline = set(json.loads(prior['baseline']))
+        current = set(await browser.inspect_sources(project))
+        if current == baseline:
+            await browser.verify_source(project, name, prior['hash'], prior['size'])
+            result = 'owned' if status == 'owned' else 'reconciled'
+            self.set_rollback_state(key, status, result)
+            return result
+        if current != baseline - {name}:
+            raise ActionNeeded('The current Sources inventory differs from the removal baseline.')
+        if status not in ('removing', 'removed'):
+            raise ActionNeeded('The previous restore outcome is unresolved; review Sources.')
+        pending = self.store.rows(
+            "SELECT name FROM source_uploads WHERE project=? AND status='pending'", (project,)
+        )
+        if pending:
+            raise ActionNeeded('A replacement upload is unresolved; reconcile it before rollback.')
+        plan_replacement([{'id': existing, 'name': existing} for existing in current], {},
+                         [{'upload_name': name, 'hash': prior['hash'], 'size': prior['size']}], limits)
+        self.set_rollback_state(key, status, 'restoring')
+        await browser.upload_source(project, backup, prior['hash'], prior['size'], limits)
+        self.set_rollback_state(key, 'restoring', 'owned')
+        return 'owned'
+
+    def set_rollback_state(self, key, previous, status):
+        with self.store.connect() as db:
+            updated = db.execute(
+                'UPDATE source_uploads SET status=?,updated=? '
+                'WHERE project=? AND name=? AND course=? AND status=?',
+                (status, now(), *key, previous)
+            ).rowcount
+        if not updated:
+            raise ActionNeeded('The rollback record changed; review Sources before continuing.')
 
     def snapshot(self,c,release):
         source_root=(self.store.root/release['path']).resolve()

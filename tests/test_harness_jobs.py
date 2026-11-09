@@ -240,3 +240,41 @@ def test_removal_requires_owned_obsolete_file_intact_backup_and_observed_complet
     with pytest.raises(ActionNeeded,match='ownership'):
         asyncio.run(harness.remove_staged(replacement['id'],course,name,browser,limits))
     browser.remove_source.assert_awaited_once()
+
+@pytest.mark.parametrize('interrupted',[False,True])
+def test_removal_recovery_restores_backup_after_restart_and_refuses_duplicate(prepared,interrupted):
+    from unittest.mock import AsyncMock, Mock
+    from onq.browser import ActionNeeded
+
+    store, course, harness = prepared
+    original = harness.enqueue(course)
+    name = original['files'][0]['upload_name']
+    browser = Mock(inspect_sources=AsyncMock(return_value=['original.pdf']),
+                   upload_source=AsyncMock(),remove_source=AsyncMock(),verify_source=AsyncMock())
+    limits = {'max_files':4,'max_file_bytes':100000,'available_bytes':100000}
+    asyncio.run(harness.upload_staged(original['id'],course,name,browser,limits))
+    store.ingest(course,'one','Lecture','https://example.test/one',b'# Replacement','lesson.md','lectures')
+    build(store,course)
+    replacement = harness.enqueue(course)
+    browser.inspect_sources.return_value=['original.pdf',name]
+    asyncio.run(harness.remove_staged(replacement['id'],course,name,browser,limits))
+    restarted = HarnessJobs(Store(store.state,store.root))
+    browser.inspect_sources.return_value=['original.pdf','unexpected.pdf']
+    with pytest.raises(ActionNeeded,match='inventory'):
+        asyncio.run(restarted.restore_staged(replacement['id'],course,name,browser,limits))
+    browser.inspect_sources.return_value=['original.pdf']
+    if interrupted:
+        browser.upload_source.side_effect=ActionNeeded('restore timed out')
+        with pytest.raises(ActionNeeded,match='timed out'):
+            asyncio.run(restarted.restore_staged(replacement['id'],course,name,browser,limits))
+        with pytest.raises(ActionNeeded,match='outcome'):
+            asyncio.run(restarted.restore_staged(replacement['id'],course,name,browser,limits))
+    else:
+        assert asyncio.run(restarted.restore_staged(replacement['id'],course,name,browser,limits)) == 'owned'
+    assert browser.upload_source.await_count == 2
+    assert browser.upload_source.await_args.args[1] == store.root/original['path']/name
+    browser.inspect_sources.return_value=['original.pdf',name]
+    expected = 'reconciled' if interrupted else 'owned'
+    assert asyncio.run(restarted.restore_staged(replacement['id'],course,name,browser,limits)) == expected
+    assert browser.upload_source.await_count == 2
+    assert store.latest(course['id'])['cloud_status']=='pending'

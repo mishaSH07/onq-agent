@@ -85,6 +85,10 @@ class UploadNotSubmitted(ActionNeeded):
     """The browser failed before any file bytes were handed to the upload control."""
 
 
+class SourceReadbackTimeout(ActionNeeded):
+    """The browser did not finish a readback within its bounded wait."""
+
+
 class Publisher:
     def __init__(self,store,browsers): self.store=store; self.browsers=browsers
 
@@ -195,7 +199,9 @@ class Publisher:
             with path.open('rb') as stream:
                 if file_digest(stream, 'sha256').hexdigest() != expected_hash:
                     raise ActionNeeded('The downloaded Source does not match the expected file.')
-        except (PlaywrightTimeout, TimeoutError, OSError) as exc:
+        except (PlaywrightTimeout, TimeoutError) as exc:
+            raise SourceReadbackTimeout(f'The exact Source download timed out while {step}.') from exc
+        except OSError as exc:
             raise ActionNeeded(f'The exact Source download could not be verified while {step}.') from exc
         finally:
             if download is not None:
@@ -267,7 +273,12 @@ class Publisher:
             raise ActionNeeded('The upload outcome is uncertain. Reconcile Sources before retrying.') from exc
         # An optimistic row can appear before the server finishes the upload.
         # Read back in the same tab before any navigation can interrupt it.
-        await self.verify_source_on_page(page, project, name, expected_hash, expected_size)
+        try:
+            await self.verify_source_on_page(page, project, name, expected_hash, expected_size)
+        except SourceReadbackTimeout:
+            if page.url != destination:
+                raise
+            # The persisted inventory and exact bytes must still verify after reopening.
         after = await self.inspect_sources(project)
         if set(after) != {*before, name}:
             raise ActionNeeded('The Sources list changed unexpectedly after upload.')

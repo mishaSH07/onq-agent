@@ -140,7 +140,7 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
     from unittest.mock import AsyncMock, MagicMock
     import pytest
     from onq.browser import ActionNeeded
-    from onq.publisher import Publisher
+    from onq.publisher import Publisher, SourceReadbackTimeout
     from onq.store import digest
 
     project = 'https://chatgpt.com/g/g-p-example/project'
@@ -182,6 +182,18 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
         asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
     assert chooser.set_files.await_count == 2
     assert publisher.verify_source.await_count == 1
+
+    chooser.set_files.side_effect = None
+    publisher.verify_source_on_page.side_effect = SourceReadbackTimeout('download not ready')
+    asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
+    assert chooser.set_files.await_count == 3
+    assert publisher.verify_source.await_count == 2
+
+    publisher.verify_source_on_page.side_effect = ActionNeeded('downloaded bytes do not match')
+    with pytest.raises(ActionNeeded, match='bytes do not match'):
+        asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
+    assert chooser.set_files.await_count == 4
+    assert publisher.verify_source.await_count == 2
 
 def test_storage_headroom_is_conservative_and_rejects_unknown_format():
     import pytest

@@ -164,6 +164,10 @@ class Publisher:
     async def verify_source(self, project, name, expected_hash, expected_size):
         """Compare the exact Source's downloaded bytes without adopting ownership."""
         page = await self.open_sources(project)
+        await self.verify_source_on_page(page, project, name, expected_hash, expected_size)
+        return page
+
+    async def verify_source_on_page(self, page, project, name, expected_hash, expected_size):
         destination = sources_url(project)
         action = await self.source_action(page, name)
         download = None
@@ -192,7 +196,6 @@ class Publisher:
         finally:
             if download is not None:
                 await download.delete()
-        return page
 
     async def remove_source(self, project, name, expected_hash, expected_size, before):
         """Remove a byte-verified Source and confirm the exact remaining inventory."""
@@ -258,6 +261,9 @@ class Publisher:
             if not submitted:
                 raise UploadNotSubmitted('The Source upload stopped before file submission.') from exc
             raise ActionNeeded('The upload outcome is uncertain. Reconcile Sources before retrying.') from exc
+        # An optimistic row can appear before the server finishes the upload.
+        # Read back in the same tab before any navigation can interrupt it.
+        await self.verify_source_on_page(page, project, name, expected_hash, expected_size)
         after = await self.inspect_sources(project)
         if set(after) != {*before, name}:
             raise ActionNeeded('The Sources list changed unexpectedly after upload.')

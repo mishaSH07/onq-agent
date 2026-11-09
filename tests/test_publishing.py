@@ -162,7 +162,9 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
     publisher = Publisher(None, None)
     publisher.open_sources = AsyncMock(return_value=page)
     publisher.source_names = AsyncMock(return_value=[path.name])
-    publisher.inspect_sources = AsyncMock(return_value=['original.pdf',path.name])
+    ordering = MagicMock()
+    publisher.verify_source_on_page = ordering.readback = AsyncMock()
+    publisher.inspect_sources = ordering.reopen = AsyncMock(return_value=['original.pdf',path.name])
     publisher.verify_source = AsyncMock()
     limits = {'max_files':4,'max_file_bytes':100,'available_bytes':100}
     with pytest.raises(ActionNeeded,match='already exists'):
@@ -171,6 +173,7 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
     publisher.source_names.return_value=['original.pdf']
     asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
     chooser.set_files.assert_awaited_once()
+    assert [call[0] for call in ordering.mock_calls] == ['readback','reopen']
     publisher.verify_source.assert_awaited_once_with(project,path.name,digest(data),len(data))
 
     from playwright.async_api import TimeoutError

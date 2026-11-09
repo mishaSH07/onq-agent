@@ -128,7 +128,7 @@ async def set_automatic_chatgpt(cid, request: Request):
 
 
 @app.post('/api/courses/{cid}/chatgpt/pilot')
-def start_chatgpt_pilot(cid):
+async def start_chatgpt_pilot(cid):
     idle()
     check_pilot_course(course(cid))
     service.start([cid], 'pilot')

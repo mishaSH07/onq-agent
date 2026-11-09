@@ -2,7 +2,7 @@
 import asyncio
 import json
 import re
-from pathlib import Path
+from playwright.async_api import TimeoutError as PlaywrightTimeout
 from .browser import ActionNeeded,SignInNeeded
 from .store import digest
 
@@ -16,6 +16,30 @@ def project_url(url):
 
 class Publisher:
     def __init__(self,store,browsers): self.store=store; self.browsers=browsers
+
+    async def open_sources(self, project):
+        """Open the inline Sources view for inspection without changing any Sources."""
+        destination = project_url(project) + '?tab=sources'
+        ctx = await self.browsers.context('chatgpt')
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        try:
+            await page.goto(destination, wait_until='domcontentloaded', timeout=30000)
+        except PlaywrightTimeout as exc:
+            raise ActionNeeded('The ChatGPT project did not finish loading.') from exc
+        if await page.get_by_role('button', name='Log in', exact=True).count():
+            raise SignInNeeded('Sign in to ChatGPT in the dedicated browser, then retry.')
+        if browser_verification_title(await page.title()):
+            raise ActionNeeded('Complete browser verification yourself in dedicated Chrome, then retry.')
+        if page.url != destination:
+            raise ActionNeeded('The browser did not reach the exact saved Sources destination.')
+        marker = page.get_by_role('button', name='Add sources', exact=True)
+        try:
+            await marker.wait_for(state='visible', timeout=10000)
+        except PlaywrightTimeout as exc:
+            raise ActionNeeded('The inline ChatGPT Sources view could not be confirmed.') from exc
+        if page.url != destination or await marker.count() != 1:
+            raise ActionNeeded('The exact Sources destination or its controls could not be confirmed.')
+        return page
 
     async def open(self,project):
         ctx=await self.browsers.context('chatgpt')

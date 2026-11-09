@@ -481,6 +481,7 @@ def test_approved_migration_keeps_original_backup_and_verifies_result(prepared, 
     from onq.browser import ActionNeeded
     from onq.migration import execute_migration
     from onq.publisher import UploadNotSubmitted
+    from onq.service import Service
 
     store, course, harness = prepared
     with BytesIO() as pdf, PdfWriter() as writer:
@@ -552,6 +553,7 @@ def test_approved_migration_keeps_original_backup_and_verifies_result(prepared, 
             asyncio.run(operation)
         assert remote == originals
         assert harness.get(job['id'])['status'] != 'verified'
+        assert not Service(store).publishing_verified(course)
     else:
         if failure in ('resume', 'readback'):
             with pytest.raises(ActionNeeded, match='interrupted'):
@@ -564,5 +566,10 @@ def test_approved_migration_keeps_original_backup_and_verifies_result(prepared, 
         assert browser.remove_source.await_count == len(originals)
         assert set(remote) == {file['upload_name'] for file in job['files']}
         assert harness.get(job['id'])['status'] == 'verified'
+        service = Service(store)
+        assert service.publishing_verified(course)
+        assert not service.automatic_publishing(course)
+        other_project = next(c['project'] for c in store.courses() if c['id'] != course['id'])
+        assert not service.publishing_verified({**course, 'project': other_project})
     for entry in manifest['files']:
         assert (folder / entry['file']).read_bytes() == originals[entry['name']]

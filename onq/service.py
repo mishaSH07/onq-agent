@@ -17,9 +17,20 @@ class Service:
         self.publisher=Publisher(store,self.browsers); self.lock=asyncio.Lock(); self.task=None; self.scheduler=None; self.active=None
 
     def publishing_verified(self, course):
+        if not course.get('project'):
+            return False
+        project = project_url(course['project'])
         approvals = self.store.setting('publishing_verified_projects') or {}
-        return (bool(course.get('project')) and isinstance(approvals, dict)
-                and approvals.get(course['id']) == project_url(course['project']))
+        if isinstance(approvals, dict) and approvals.get(course['id']) == project:
+            return True
+        return bool(self.store.rows(
+            "SELECT 1 FROM harness_jobs j JOIN settings s ON s.key='source_migration_' || j.id "
+            "WHERE j.course=? AND j.project=? AND j.status='verified' "
+            "AND json_extract(s.value,'$.phase')='verified' "
+            "AND json_extract(s.value,'$.project')=j.project "
+            "AND json_extract(s.value,'$.release')=j.release LIMIT 1",
+            (course['id'], project),
+        ))
 
     def automatic_publishing(self, course):
         return (self.publishing_verified(course)

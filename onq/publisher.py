@@ -156,6 +156,21 @@ class Publisher:
             raise ActionNeeded('Visible Source names are ambiguous.')
         return [label[len(prefix):] for label in labels]
 
+    async def confirm_source_inventory(self, project, expected, transient=()):
+        """Wait on the reopened page for the exact expected Sources to settle."""
+        page = await self.open_sources(project)
+        expected = set(expected)
+        allowed = expected | set(transient)
+        for attempt in range(15):
+            observed = set(await self.source_names(page, project))
+            if observed == expected:
+                return
+            if observed - allowed:
+                break
+            if attempt < 14:
+                await asyncio.sleep(1)
+        raise ActionNeeded('The Sources list did not settle to the exact expected inventory.')
+
     async def source_action(self, page, name):
         label = 'Actions for ' + name
         buttons = page.get_by_role('button', name=label, exact=True)
@@ -225,8 +240,7 @@ class Publisher:
             await action.wait_for(state='detached', timeout=15000)
         except PlaywrightTimeout as exc:
             raise ActionNeeded('The removal outcome is uncertain. Reconcile Sources before retrying.') from exc
-        if set(await self.inspect_sources(project)) != set(before) - {name}:
-            raise ActionNeeded('The Sources list could not be confirmed after removal.')
+        await self.confirm_source_inventory(project, set(before) - {name}, transient={name})
 
     async def upload_source(self, project, path, expected_hash, expected_size, limits):
         """Submit one absent file and verify its bytes after reopening Sources."""
@@ -279,9 +293,7 @@ class Publisher:
             if page.url != destination:
                 raise
             # The persisted inventory and exact bytes must still verify after reopening.
-        after = await self.inspect_sources(project)
-        if set(after) != {*before, name}:
-            raise ActionNeeded('The Sources list changed unexpectedly after upload.')
+        await self.confirm_source_inventory(project, {*before, name})
         await self.verify_source(project, name, expected_hash, expected_size)
 
     async def open(self,project):

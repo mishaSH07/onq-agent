@@ -164,7 +164,7 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
     publisher.source_names = AsyncMock(return_value=[path.name])
     ordering = MagicMock()
     publisher.verify_source_on_page = ordering.readback = AsyncMock()
-    publisher.inspect_sources = ordering.reopen = AsyncMock(return_value=['original.pdf',path.name])
+    publisher.confirm_source_inventory = ordering.reopen = AsyncMock()
     publisher.verify_source = AsyncMock()
     limits = {'max_files':4,'max_file_bytes':100,'available_bytes':100}
     with pytest.raises(ActionNeeded,match='already exists'):
@@ -205,3 +205,23 @@ def test_storage_headroom_is_conservative_and_rejects_unknown_format():
     assert storage_headroom('20 GB of 20 GB used') == 0
     with pytest.raises(ActionNeeded, match='storage'):
         storage_headroom('Storage is loading')
+
+
+def test_expected_source_inventory_waits_for_hydration_but_stops_on_extra_file():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+    import pytest
+    from onq.browser import ActionNeeded
+    from onq.publisher import Publisher
+
+    publisher = Publisher(None, None)
+    publisher.open_sources = AsyncMock()
+    publisher.source_names = AsyncMock(side_effect=[['original.pdf'],['original.pdf','pilot.txt']])
+    with patch('onq.publisher.asyncio.sleep', new_callable=AsyncMock) as sleep:
+        asyncio.run(publisher.confirm_source_inventory('project', {'original.pdf','pilot.txt'}))
+        sleep.assert_awaited_once()
+    publisher.open_sources.assert_awaited_once()
+    publisher.source_names = AsyncMock(return_value=['unexpected.pdf'])
+    with pytest.raises(ActionNeeded, match='exact expected inventory'):
+        asyncio.run(publisher.confirm_source_inventory('project', {'original.pdf','pilot.txt'}))
+    publisher.source_names.assert_awaited_once()

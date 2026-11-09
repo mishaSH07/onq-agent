@@ -15,6 +15,7 @@ from .browser import ActionNeeded, SignInNeeded
 from .version import PROTOCOL_VERSION,APP_VERSION
 from .handoff import Handoff
 from .harness_jobs import HarnessJobs
+from .publishing_pilot import check_pilot_course
 from .browser import chrome_executable
 import subprocess
 
@@ -94,6 +95,14 @@ def queue_harness(cid):
     job=HarnessJobs(store).enqueue(course(cid),'manual')
     if not job:raise ActionNeeded('Set this course project destination and build bundles before queuing an agent job.')
     return job
+
+@app.post('/api/courses/{cid}/chatgpt/pilot')
+def start_chatgpt_pilot(cid):
+    idle()
+    check_pilot_course(course(cid))
+    service.start([cid], 'pilot')
+    return {'queued': True}
+
 
 @app.post('/api/courses/{cid}/chatgpt/login')
 async def login_course_chatgpt(cid):

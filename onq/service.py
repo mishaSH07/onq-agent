@@ -9,6 +9,7 @@ from .scheduling import next_run
 from .bundles import build
 from .handoff import Handoff
 from .harness_jobs import HarnessJobs
+from .publishing_pilot import run_pilot
 
 class Service:
     def __init__(self,store):
@@ -42,6 +43,11 @@ class Service:
                     if mode=='verify':
                         await self.publisher.verify(c)
                         self.store.finish_run(rid,'success','Cloud upload and replacement verified; test files removed.')
+                        continue
+                    if mode=='pilot':
+                        self.active={'course':c['name'],'stage':'Running synthetic publishing pilot'}
+                        count = await run_pilot(self.store, c, self.publisher)
+                        self.store.finish_run(rid,'success',f'Pilot replacement and rollback verified; {count} Sources.')
                         continue
                     if mode=='publish':
                         if not self.publishing_verified(c):
@@ -82,11 +88,11 @@ class Service:
                     raise
                 except (SignInNeeded,ActionNeeded) as e:
                     status='Sign-in needed' if isinstance(e,SignInNeeded) else 'Action needed'
-                    field='cloud_status' if local_ok or mode in ('publish','verify') else 'local_status'
+                    field='cloud_status' if local_ok or mode in ('publish','verify','pilot') else 'local_status'
                     self.store.update_course(c['id'],**{field:status})
                     self.store.finish_run(rid,'action-needed',str(e),changed)
                 except Exception as e:
-                    field='cloud_status' if local_ok or mode in ('publish','verify') else 'local_status'
+                    field='cloud_status' if local_ok or mode in ('publish','verify','pilot') else 'local_status'
                     self.store.update_course(c['id'],**{field:'Error'})
                     self.store.finish_run(rid,'error',f'{type(e).__name__}: {str(e)[:500]}',changed)
                 finally:

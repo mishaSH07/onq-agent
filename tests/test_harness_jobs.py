@@ -344,3 +344,40 @@ def test_worker_publish_requires_exact_project_pilot_record(prepared,monkeypatch
     execute.assert_awaited_once()
     assert store.course(course['id'])['cloud_status']=='Verified'
     assert not store.setting('cloud_verified')
+
+def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_production(prepared):
+    from onq.publishing_pilot import run_pilot
+
+    store, course, _ = prepared
+    originals = {'assignments.pdf','cisc204master.md','lecturesandinfo.pdf'}
+    sources = set(originals)
+    actions = []
+
+    class Browser:
+        async def inspect_sources(self, project):
+            assert project == course['project']
+            return sorted(sources)
+        async def source_limits(self, max_bytes):
+            return {'max_files':4,'max_file_bytes':max_bytes,'available_bytes':100000}
+        async def verify_source(self, project, name, expected_hash, expected_size):
+            assert name in sources
+        async def upload_source(self, project, path, expected_hash, expected_size, limits):
+            assert path.name.startswith('onqa-pilot')
+            sources.add(path.name)
+            actions.append(('upload',path.name))
+        async def remove_source(self, project, name, expected_hash, expected_size, before):
+            assert name.startswith('onqa-pilot') and set(before)==sources
+            sources.remove(name)
+            actions.append(('remove',name))
+
+    browser = Browser()
+    result = asyncio.run(run_pilot(store,course,browser))
+    assert result == 4
+    assert originals < sources
+    assert [kind for kind,_ in actions] == ['upload','remove','upload','remove','upload']
+    assert actions[0] == actions[2]
+    assert actions[-1][1] != actions[0][1]
+    assert store.setting('publishing_verified_projects') is None
+    assert store.rows('SELECT * FROM source_uploads') == []
+    assert asyncio.run(run_pilot(store,course,browser)) == 4
+    assert len(actions)==5

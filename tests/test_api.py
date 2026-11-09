@@ -35,3 +35,12 @@ def test_desktop_protocol_and_local_request_boundary(monkeypatch,tmp_path):
         assert not client.get('/api/state').json()['settings']['cloud_verified']
         probe.side_effect=SignInNeeded('Sign in to ChatGPT')
         assert client.post(route+'/check',headers=headers).status_code==409
+
+        from unittest.mock import Mock
+        start = Mock()
+        monkeypatch.setattr(service,'start',start)
+        other = next(c for c in state['courses'] if c['name']=='CISC 220')
+        assert client.post('/api/courses/'+other['id']+'/chatgpt/pilot',headers=headers).status_code==409
+        assert client.post(route+'/pilot',headers=headers).json()=={'queued':True}
+        start.assert_called_once_with([course['id']],'pilot')
+        assert not client.get('/api/state').json()['settings']['cloud_verified']

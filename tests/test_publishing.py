@@ -134,3 +134,48 @@ def test_inline_source_verification_hashes_and_disposes_download(tmp_path):
     with pytest.raises(ActionNeeded,match='does not match'):
         asyncio.run(publisher.verify_source(project,name,digest(payload),len(payload)))
     assert download.delete.await_count == 2
+
+def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    import pytest
+    from onq.browser import ActionNeeded
+    from onq.publisher import Publisher
+    from onq.store import digest
+
+    project = 'https://chatgpt.com/g/g-p-example/project'
+    path = tmp_path/'pilot.txt'
+    data = b'pilot'
+    path.write_bytes(data)
+    page = MagicMock(url=project+'?tab=sources')
+    locator = page.get_by_role.return_value
+    locator.count = AsyncMock(return_value=1)
+    locator.click = AsyncMock()
+    locator.wait_for = AsyncMock()
+    locator.get_by_role.return_value = locator
+    chooser = MagicMock(set_files=AsyncMock())
+    async def chosen():
+        return chooser
+    event = MagicMock()
+    type(event).value = property(lambda self: chosen())
+    page.expect_file_chooser.return_value.__aenter__.return_value = event
+    publisher = Publisher(None, None)
+    publisher.open_sources = AsyncMock(return_value=page)
+    publisher.source_names = AsyncMock(return_value=[path.name])
+    publisher.inspect_sources = AsyncMock(return_value=['original.pdf',path.name])
+    publisher.verify_source = AsyncMock()
+    limits = {'max_files':4,'max_file_bytes':100,'available_bytes':100}
+    with pytest.raises(ActionNeeded,match='already exists'):
+        asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
+    locator.click.assert_not_awaited()
+    publisher.source_names.return_value=['original.pdf']
+    asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
+    chooser.set_files.assert_awaited_once()
+    publisher.verify_source.assert_awaited_once_with(project,path.name,digest(data),len(data))
+
+    from playwright.async_api import TimeoutError
+    chooser.set_files.side_effect = TimeoutError('upload stalled')
+    with pytest.raises(ActionNeeded, match='outcome is uncertain'):
+        asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
+    assert chooser.set_files.await_count == 2
+    assert publisher.verify_source.await_count == 1

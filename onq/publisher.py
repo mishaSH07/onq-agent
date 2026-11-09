@@ -3,6 +3,7 @@ import asyncio
 import json
 import re
 from hashlib import file_digest
+from mimetypes import guess_type
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from .browser import ActionNeeded,SignInNeeded
 from .store import digest
@@ -90,6 +91,9 @@ class Publisher:
     async def inspect_sources(self, project):
         """Read visible file rows without treating them as ownership or a quota signal."""
         page = await self.open_sources(project)
+        return await self.source_names(page, project)
+
+    async def source_names(self, page, project):
         prefix = 'Actions for '
         controls = page.get_by_role('button', name=re.compile(r'^Actions for .+'))
         rows = page.get_by_role('listitem').filter(has=controls)
@@ -143,6 +147,50 @@ class Publisher:
         finally:
             if download is not None:
                 await download.delete()
+
+    async def upload_source(self, project, path, expected_hash, expected_size, limits):
+        """Submit one absent file and verify its bytes after reopening Sources."""
+        if type(expected_size) is not int or expected_size <= 0 or path.stat().st_size != expected_size:
+            raise ActionNeeded('The staged upload size does not match.')
+        data = path.read_bytes()
+        if len(data) != expected_size or digest(data) != expected_hash:
+            raise ActionNeeded('The staged upload bytes do not match.')
+        name = path.name
+        destination = sources_url(project)
+        page = await self.open_sources(project)
+        before = await self.source_names(page, project)
+        if name in before:
+            raise ActionNeeded('This Source name already exists; reconcile before retrying.')
+        plan_replacement([{'id': existing, 'name': existing} for existing in before], {},
+                         [{'upload_name': name, 'hash': expected_hash, 'size': expected_size}], limits)
+
+        add = page.get_by_role('button', name='Add sources', exact=True)
+        dialog = page.get_by_role('dialog', name='Add sources', exact=True)
+        upload = dialog.get_by_role('button', name='Upload', exact=True)
+        try:
+            if page.url != destination or await add.count() != 1:
+                raise ActionNeeded('The exact project upload control could not be confirmed.')
+            await add.click(timeout=10000)
+            await upload.wait_for(state='visible', timeout=10000)
+            if page.url != destination or await dialog.count() != 1 or await upload.count() != 1:
+                raise ActionNeeded('The exact project upload dialog could not be confirmed.')
+            async with page.expect_file_chooser(timeout=10000) as event:
+                await upload.click(timeout=10000)
+            chooser = await event.value
+            if page.url != destination:
+                raise ActionNeeded('The exact Sources destination changed before upload.')
+            await chooser.set_files({
+                'name': name, 'mimeType': guess_type(name)[0] or 'application/octet-stream', 'buffer': data,
+            }, timeout=30000)
+            await page.get_by_role('button', name='Actions for ' + name, exact=True).wait_for(
+                state='visible', timeout=45000
+            )
+        except PlaywrightTimeout as exc:
+            raise ActionNeeded('The upload outcome is uncertain. Reconcile Sources before retrying.') from exc
+        after = await self.inspect_sources(project)
+        if set(after) != {*before, name}:
+            raise ActionNeeded('The Sources list changed unexpectedly after upload.')
+        await self.verify_source(project, name, expected_hash, expected_size)
 
     async def open(self,project):
         ctx=await self.browsers.context('chatgpt')

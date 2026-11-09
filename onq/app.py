@@ -15,7 +15,7 @@ from .browser import ActionNeeded, SignInNeeded
 from .version import PROTOCOL_VERSION,APP_VERSION
 from .handoff import Handoff
 from .harness_jobs import HarnessJobs
-from .publishing_pilot import PILOT_PROJECT, check_pilot_course
+from .publishing_pilot import PILOT_PROJECT, check_pilot_course, review_pilot_upload
 from .browser import chrome_executable
 import subprocess
 
@@ -125,6 +125,21 @@ async def set_automatic_chatgpt(cid, request: Request):
         raise ActionNeeded('Automatic publishing requires a verified app pilot for this exact project.')
     store.update_course(cid, auto_publish_project=project_url(c['project']) if enabled else None)
     return {'enabled': enabled}
+
+
+@app.post('/api/courses/{cid}/chatgpt/pilot/review')
+async def review_chatgpt_pilot(cid, request: Request):
+    data = await request.json()
+    name = data.get('name') if isinstance(data, dict) else None
+    if not isinstance(name, str) or not name:
+        raise ValueError('Name the pending synthetic Source to review.')
+    idle()
+    async with service.lock:
+        try:
+            reviewed = await review_pilot_upload(store, course(cid), service.publisher, name)
+        except SignInNeeded as exc:
+            raise ActionNeeded(str(exc)) from exc
+    return {'reviewed': reviewed}
 
 
 @app.post('/api/courses/{cid}/chatgpt/pilot')

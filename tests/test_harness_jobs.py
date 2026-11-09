@@ -345,13 +345,16 @@ def test_worker_publish_requires_exact_project_pilot_record(prepared,monkeypatch
     assert store.course(course['id'])['cloud_status']=='Verified'
     assert not store.setting('cloud_verified')
 
-def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_production(prepared):
-    from onq.publishing_pilot import run_pilot
+@pytest.mark.parametrize('review_pending', [False,True])
+def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_production(prepared,review_pending):
+    from onq.browser import ActionNeeded
+    from onq.publishing_pilot import review_pilot_upload, run_pilot
 
     store, course, _ = prepared
     originals = {'assignments.pdf','cisc204master.md','lecturesandinfo.pdf'}
     sources = set(originals)
     actions = []
+    interrupted = []
 
     class Browser:
         async def inspect_sources(self, project):
@@ -363,6 +366,9 @@ def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_productio
             assert name in sources
         async def upload_source(self, project, path, expected_hash, expected_size, limits):
             assert path.name.startswith('onqa-pilot')
+            if review_pending and not interrupted:
+                interrupted.append(path.name)
+                raise ActionNeeded('upload outcome uncertain')
             sources.add(path.name)
             actions.append(('upload',path.name))
         async def remove_source(self, project, name, expected_hash, expected_size, before):
@@ -371,6 +377,15 @@ def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_productio
             actions.append(('remove',name))
 
     browser = Browser()
+    if review_pending:
+        with pytest.raises(ActionNeeded, match='uncertain'):
+            asyncio.run(run_pilot(store,course,browser))
+        pending, = interrupted
+        sources.add(pending)
+        with pytest.raises(ActionNeeded, match='inventory'):
+            asyncio.run(review_pilot_upload(store,course,browser,pending))
+        sources.remove(pending)
+        assert asyncio.run(review_pilot_upload(store,course,browser,pending)) == pending
     result = asyncio.run(run_pilot(store,course,browser))
     assert result == 4
     assert originals < sources

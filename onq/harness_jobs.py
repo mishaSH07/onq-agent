@@ -53,7 +53,8 @@ class HarnessJobs:
         key = (project, name)
         rows = self.store.rows('SELECT * FROM source_uploads WHERE project=? AND name=?', key)
         names = await browser.inspect_sources(project)
-        if rows:
+        reviewed = bool(rows and rows[0]['status'] == 'absent-reviewed')
+        if rows and not reviewed:
             prior = rows[0]
             if (prior['course'], prior['hash'], prior['size']) != (course['id'], file['hash'], file['size']):
                 raise ActionNeeded('The Source upload record conflicts with the staged bytes.')
@@ -72,17 +73,31 @@ class HarnessJobs:
         plan_replacement([{'id': existing, 'name': existing} for existing in names], {}, files, limits)
         backup = Path(job['path']) / name
         with self.store.connect() as db:
-            inserted = db.execute(
-                'INSERT OR IGNORE INTO source_uploads VALUES (?,?,?,?,?,?,?,?,?)',
-                (*key, course['id'], jid, file['hash'], file['size'], str(backup), 'pending', now())
-            ).rowcount
+            if reviewed:
+                inserted = db.execute(
+                    "UPDATE source_uploads SET status='pending',updated=? "
+                    "WHERE project=? AND name=? AND course=? AND job=? AND hash=? AND size=? "
+                    "AND status='absent-reviewed'",
+                    (now(), *key, course['id'], jid, file['hash'], file['size'])
+                ).rowcount
+            else:
+                inserted = db.execute(
+                    'INSERT OR IGNORE INTO source_uploads VALUES (?,?,?,?,?,?,?,?,?)',
+                    (*key, course['id'], jid, file['hash'], file['size'], str(backup), 'pending', now())
+                ).rowcount
         if not inserted:
             raise ActionNeeded('Another attempt already recorded this upload; reconcile before retrying.')
         try:
             await browser.upload_source(project, self.store.root / backup, file['hash'], file['size'], limits)
         except UploadNotSubmitted:
-            self.store.execute("DELETE FROM source_uploads WHERE project=? AND name=? AND job=? AND status='pending'",
-                               (*key, jid))
+            if reviewed:
+                self.store.execute(
+                    "UPDATE source_uploads SET status='absent-reviewed',updated=? "
+                    "WHERE project=? AND name=? AND job=? AND status='pending'", (now(), *key, jid)
+                )
+            else:
+                self.store.execute("DELETE FROM source_uploads WHERE project=? AND name=? AND job=? AND status='pending'",
+                                   (*key, jid))
             raise
         with self.store.connect() as db:
             updated = db.execute(

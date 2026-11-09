@@ -7,7 +7,7 @@ from .browser import ActionNeeded
 from .bundles import build
 from .harness_jobs import HarnessJobs
 from .publisher import UploadNotSubmitted, project_url
-from .store import SEEDS, Store
+from .store import SEEDS, Store, now
 
 PILOT_PROJECT = next(url for _, name, url in SEEDS if name == 'CISC 204')
 PILOT_PROJECT = f'https://chatgpt.com/g/{PILOT_PROJECT}/project'
@@ -17,6 +17,42 @@ ORIGINALS = {'assignments.pdf', 'cisc204master.md', 'lecturesandinfo.pdf'}
 def check_pilot_course(course):
     if not course.get('project') or project_url(course['project']) != PILOT_PROJECT:
         raise ActionNeeded('The scoped pilot is limited to the existing CISC 204 project.')
+
+
+async def review_pilot_upload(store, course, browser, name):
+    """Allow one retry of an absent synthetic first upload after explicit review."""
+    check_pilot_course(course)
+    folder = store.state / 'publishing-pilot'
+    if not (folder / 'state' / 'library.sqlite3').is_file():
+        raise ActionNeeded('No pilot journal exists to review.')
+    pilot = Store(folder / 'state', folder / 'library')
+    cid = pilot.setting('pilot_course')
+    if not cid or pilot.setting('pilot_first_name') or not name.startswith('onqa-pilot'):
+        raise ActionNeeded('Only the pending first synthetic upload can be reviewed here.')
+    pending = pilot.rows(
+        "SELECT job,name,hash,size FROM source_uploads WHERE project=? AND course=? AND status='pending'",
+        (PILOT_PROJECT, cid)
+    )
+    if len(pending) != 1 or pending[0]['name'] != name:
+        raise ActionNeeded('The selected Source does not match the pending synthetic upload.')
+    harness = HarnessJobs(pilot)
+    job = harness.validate(pending[0]['job'], pilot.course(cid))
+    if job['project'] != PILOT_PROJECT or len(job['files']) != 1:
+        raise ActionNeeded('The staged pilot does not match the pending upload.')
+    file = job['files'][0]
+    if (file['upload_name'], file['hash'], file['size']) != (name, pending[0]['hash'], pending[0]['size']):
+        raise ActionNeeded('The staged pilot bytes do not match the pending upload.')
+    if set(await browser.inspect_sources(PILOT_PROJECT)) != ORIGINALS:
+        raise ActionNeeded('The exact original Sources inventory was not confirmed; retry remains blocked.')
+    with pilot.connect() as db:
+        changed = db.execute(
+            "UPDATE source_uploads SET status='absent-reviewed',updated=? "
+            "WHERE project=? AND name=? AND job=? AND status='pending'",
+            (now(), PILOT_PROJECT, name, job['id'])
+        ).rowcount
+    if not changed:
+        raise ActionNeeded('The pending pilot record changed during review.')
+    return name
 
 
 async def run_pilot(store, course, browser):

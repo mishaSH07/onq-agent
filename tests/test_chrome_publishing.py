@@ -1,5 +1,7 @@
 """Exercise the real Chrome adapter with all network requests intercepted."""
 import asyncio
+import json
+from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
@@ -131,6 +133,17 @@ def test_compact_release_through_chrome(tmp_path, fail_before_submission):
                 assert await page.evaluate("JSON.parse(localStorage.getItem('events'))") == [
                     ['upload',old], ['remove',old], ['upload',expected]
                 ]
+                directory, files = await publisher.backup_sources(
+                    project, ['unrelated.pdf', expected], tmp_path / 'cloud-backups'
+                )
+                manifest = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
+                assert manifest['project'] == project and manifest['files'] == files
+                for file in files:
+                    data = (directory / file['file']).read_bytes()
+                    assert len(data) == file['size'] and sha256(data).hexdigest() == file['sha256']
+                    if file['name'] == 'unrelated.pdf':
+                        assert data == b'original'
+                assert set(await publisher.inspect_sources(project)) == {'unrelated.pdf', expected}
                 assert not store.setting('cloud_verified')
             finally:
                 await browser.close()

@@ -2,12 +2,17 @@
 import asyncio
 import json
 import re
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from hashlib import file_digest
 from mimetypes import guess_type
+from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from .browser import ActionNeeded,SignInNeeded
-from .store import digest
+from .store import digest, now
 
 def browser_verification_title(title):
     return any(s in title.lower() for s in ('just a moment','verify you are human','security verification'))
@@ -187,10 +192,17 @@ class Publisher:
         return page
 
     async def verify_source_on_page(self, page, project, name, expected_hash, expected_size):
+        async with self.download_source(page, project, name) as path:
+            with path.open('rb') as stream:
+                if path.stat().st_size != expected_size or file_digest(stream, 'sha256').hexdigest() != expected_hash:
+                    raise ActionNeeded('The downloaded Source does not match the expected file.')
+
+    @asynccontextmanager
+    async def download_source(self, page, project, name):
         destination = sources_url(project)
         action = await self.source_action(page, name)
         download = None
-        step = "opening the exact Source menu"
+        step = 'opening the exact Source menu'
         try:
             if page.url != destination:
                 raise ActionNeeded('The exact Sources destination changed before readback.')
@@ -201,19 +213,17 @@ class Publisher:
             await control.wait_for(state='visible', timeout=10000)
             if page.url != destination or await menu.count() != 1 or await control.count() != 1:
                 raise ActionNeeded('The exact Source download control could not be confirmed.')
-            step = "waiting for Chrome to start the download"
+            step = 'waiting for Chrome to start the download'
             async with page.expect_download(timeout=20000) as event:
                 await control.click(timeout=10000)
             download = await event.value
-            step = "reading the downloaded bytes"
-            path = await asyncio.wait_for(download.path(), timeout=30)
+            step = 'reading the downloaded bytes'
+            path = await asyncio.wait_for(download.path(), timeout=60)
             if page.url != destination:
                 raise ActionNeeded('The exact Sources destination changed during readback.')
-            if download.suggested_filename != name or path.stat().st_size != expected_size:
+            if download.suggested_filename != name:
                 raise ActionNeeded('The downloaded Source does not match the expected file.')
-            with path.open('rb') as stream:
-                if file_digest(stream, 'sha256').hexdigest() != expected_hash:
-                    raise ActionNeeded('The downloaded Source does not match the expected file.')
+            yield path
         except (PlaywrightTimeout, TimeoutError) as exc:
             raise SourceReadbackTimeout(f'The exact Source download timed out while {step}.') from exc
         except OSError as exc:
@@ -221,6 +231,37 @@ class Publisher:
         finally:
             if download is not None:
                 await download.delete()
+
+    async def backup_sources(self, project, names, directory):
+        """Preserve an exact project inventory locally without adopting ownership."""
+        expected = set(names)
+        if not expected or len(expected) != len(names):
+            raise ActionNeeded('Choose the full list of unique Source names to back up.')
+        page = await self.open_sources(project)
+        if set(await self.source_names(page, project)) != expected:
+            raise ActionNeeded('The live Sources inventory differs from the requested backup.')
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / uuid4().hex
+        files = []
+        with TemporaryDirectory(dir=directory) as temporary:
+            stage = Path(temporary) / 'snapshot'
+            stage.mkdir()
+            for index, name in enumerate(sorted(expected), 1):
+                local = stage / f'{index:02d}.bin'
+                async with self.download_source(page, project, name) as path:
+                    copyfile(path, local)
+                    with path.open('rb') as stream, local.open('rb') as copy:
+                        sha = file_digest(stream, 'sha256').hexdigest()
+                        if file_digest(copy, 'sha256').hexdigest() != sha:
+                            raise ActionNeeded('The local Source backup did not match the download.')
+                    files.append({'name': name, 'file': local.name, 'sha256': sha, 'size': local.stat().st_size})
+            await self.confirm_source_inventory(project, expected)
+            (stage / 'manifest.json').write_text(
+                json.dumps({'project': project_url(project), 'created': now(), 'files': files}, indent=2),
+                encoding='utf-8'
+            )
+            stage.rename(destination)
+        return destination, files
 
     async def remove_source(self, project, name, expected_hash, expected_size, before):
         """Remove a byte-verified Source and confirm the exact remaining inventory."""

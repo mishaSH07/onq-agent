@@ -160,6 +160,24 @@ async def login_course_chatgpt(cid):
     return {'opened': True}
 
 
+@app.post('/api/courses/{cid}/chatgpt/backup')
+async def backup_course_sources(cid, request: Request):
+    data = await request.json()
+    names = data.get('names') if isinstance(data, dict) else None
+    if not isinstance(names, list) or not names or any(not isinstance(n, str) or not n for n in names):
+        raise ValueError('Provide the full exact list of existing Source names.')
+    idle()
+    c = course(cid)
+    async with service.lock:
+        try:
+            directory, files = await service.publisher.backup_sources(
+                c['project'], names, store.root / 'Cloud Source Backups' / c['id']
+            )
+        except SignInNeeded as exc:
+            raise ActionNeeded(str(exc)) from exc
+    return {'directory': str(directory), 'files': files}
+
+
 @app.post('/api/courses/{cid}/chatgpt/check')
 async def check_course_chatgpt(cid):
     idle()

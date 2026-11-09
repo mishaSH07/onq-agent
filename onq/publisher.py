@@ -206,8 +206,9 @@ class Publisher:
         try:
             if page.url != destination:
                 raise ActionNeeded('The exact Sources destination changed before readback.')
-            await action.click(timeout=10000)
             menu = page.get_by_role('menu', name='Actions for ' + name, exact=True)
+            if not await menu.count():
+                await action.click(timeout=10000)
             control = menu.get_by_role('menuitem', name='Download', exact=True)
             step = 'waiting for the Download menu item'
             await control.wait_for(state='visible', timeout=10000)
@@ -316,9 +317,12 @@ class Publisher:
             if page.url != destination:
                 raise ActionNeeded('The exact Sources destination changed before upload.')
             submitted = True
-            await chooser.set_files({
+            # Large rollback files use the local file chooser path to avoid
+            # the browser driver's in-memory upload limit.
+            payload = path if expected_size > 8 * 1024**2 else {
                 'name': name, 'mimeType': guess_type(name)[0] or 'application/octet-stream', 'buffer': data,
-            }, timeout=30000)
+            }
+            await chooser.set_files(payload, timeout=30000)
             await page.get_by_role('button', name='Actions for ' + name, exact=True).wait_for(
                 state='visible', timeout=45000
             )
@@ -333,6 +337,13 @@ class Publisher:
         except SourceReadbackTimeout:
             if page.url != destination:
                 raise
+            if expected_size > 8 * 1024**2:
+                # Leave the upload tab intact while the document becomes downloadable.
+                try:
+                    await self.verify_source_on_page(page, project, name, expected_hash, expected_size)
+                except SourceReadbackTimeout:
+                    if page.url != destination:
+                        raise
             # The persisted inventory and exact bytes must still verify after reopening.
         await self.confirm_source_inventory(project, {*before, name})
         await self.verify_source(project, name, expected_hash, expected_size)

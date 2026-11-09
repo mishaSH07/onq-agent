@@ -470,3 +470,99 @@ def test_migration_review_verifies_exact_backups_and_never_mutates_sources(prepa
         asyncio.run(review_migration(store,course,job['id'],backup_id,browser))
     assert browser.verify_source_on_page.await_count==1
     assert not store.setting('cloud_verified')
+
+
+@pytest.mark.parametrize('failure', [None, 'rollback', 'resume', 'readback'])
+def test_approved_migration_keeps_original_backup_and_verifies_result(prepared, failure):
+    from io import BytesIO
+    import json
+    from unittest.mock import AsyncMock, Mock
+    from pypdf import PdfWriter
+    from onq.browser import ActionNeeded
+    from onq.migration import execute_migration
+    from onq.publisher import UploadNotSubmitted
+
+    store, course, harness = prepared
+    with BytesIO() as pdf, PdfWriter() as writer:
+        writer.add_blank_page(width=100, height=100)
+        writer.write(pdf)
+        store.ingest(course, 'pdf', 'Lecture PDF', 'https://example.test/pdf', pdf.getvalue(),
+                     'lecture.pdf', 'lectures')
+    build(store, course)
+    job = harness.enqueue(course)
+    backup_id = 'b' * 32
+    folder = store.root / 'Cloud Source Backups' / course['id'] / backup_id
+    folder.mkdir(parents=True)
+    originals = {'old.pdf': b'original', 'old.md': b'old notes'}
+    manifest = {'project': job['project'], 'files': []}
+    for i, (name, content) in enumerate(originals.items()):
+        filename = f'{i}.bin'
+        (folder / filename).write_bytes(content)
+        manifest['files'].append(dict(name=name, file=filename, size=len(content), sha256=digest(content)))
+    (folder / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+    remote = originals.copy()
+    replacement = job['files'][1]['upload_name']
+
+    async def verify(_project, name, sha, size):
+        assert len(remote[name]) == size and digest(remote[name]) == sha
+
+    async def verify_on_page(_page, project, name, sha, size):
+        await verify(project, name, sha, size)
+
+    async def inventory(_project, expected):
+        assert set(remote) == set(expected)
+
+    async def remove(project, name, sha, size, before):
+        await inventory(project, before)
+        await verify(project, name, sha, size)
+        del remote[name]
+
+    failed = False
+
+    async def upload(_project, path, sha, size, _limits):
+        nonlocal failed
+        assert path.name not in remote
+        if failure and not failed and path.name == replacement:
+            failed = True
+            if failure == 'rollback':
+                raise UploadNotSubmitted('fixture rejected before submission')
+            if failure == 'resume':
+                raise ActionNeeded('fixture interrupted before persistence')
+        content = path.read_bytes()
+        assert len(content) == size and digest(content) == sha
+        remote[path.name] = content
+        if failure == 'readback' and path.name == replacement:
+            raise ActionNeeded('fixture interrupted during readback')
+
+    browser = Mock(open_sources=AsyncMock(), inspect_sources=AsyncMock(side_effect=lambda _: list(remote)),
+                   source_names=AsyncMock(side_effect=lambda *_: list(remote)),
+                   verify_source=AsyncMock(side_effect=verify),
+                   verify_source_on_page=AsyncMock(side_effect=verify_on_page),
+                   confirm_source_inventory=AsyncMock(side_effect=inventory),
+                   source_limits=AsyncMock(return_value={'max_files': 4, 'max_file_bytes': 100000,
+                                                         'available_bytes': 100000}),
+                   remove_source=AsyncMock(side_effect=remove), upload_source=AsyncMock(side_effect=upload))
+    with pytest.raises(ActionNeeded, match='exact Source names'):
+        asyncio.run(execute_migration(store, course, job['id'], backup_id, job['release'], ['old.pdf'], browser))
+    browser.remove_source.assert_not_awaited()
+    browser.upload_source.assert_not_awaited()
+    operation = execute_migration(store, course, job['id'], backup_id, job['release'], list(originals), browser)
+    if failure == 'rollback':
+        with pytest.raises(UploadNotSubmitted):
+            asyncio.run(operation)
+        assert remote == originals
+        assert harness.get(job['id'])['status'] != 'verified'
+    else:
+        if failure in ('resume', 'readback'):
+            with pytest.raises(ActionNeeded, match='interrupted'):
+                asyncio.run(operation)
+            witnessed = replacement if failure == 'readback' else None
+            assert set(remote) == {file['upload_name'] for file in job['files'][:2 if witnessed else 1]}
+            operation = execute_migration(store, course, job['id'], backup_id, job['release'],
+                                          list(originals), browser, witnessed_submission=witnessed)
+        asyncio.run(operation)
+        assert browser.remove_source.await_count == len(originals)
+        assert set(remote) == {file['upload_name'] for file in job['files']}
+        assert harness.get(job['id'])['status'] == 'verified'
+    for entry in manifest['files']:
+        assert (folder / entry['file']).read_bytes() == originals[entry['name']]

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+from decimal import Decimal
 from hashlib import file_digest
 from mimetypes import guess_type
 from playwright.async_api import TimeoutError as PlaywrightTimeout
@@ -18,6 +19,25 @@ def project_url(url):
 
 def sources_url(project):
     return project_url(project) + '?tab=sources'
+
+
+STORAGE_URL = 'https://chatgpt.com/settings/storage'
+STORAGE_LABEL = re.compile(
+    r'^([0-9]+(?:\.[0-9]+)?) (B|KB|MB|GB|TB) of ([0-9]+(?:\.[0-9]+)?) (B|KB|MB|GB|TB) used$'
+)
+
+
+def storage_headroom(label):
+    match = STORAGE_LABEL.fullmatch(label)
+    if not match:
+        raise ActionNeeded('Account storage usage could not be confirmed.')
+    used, used_unit, capacity, capacity_unit = match.groups()
+    units = {'B': 0, 'KB': 1, 'MB': 2, 'GB': 3, 'TB': 4}
+    # The UI may round values and use different byte units. Reserve the
+    # full last displayed digit on each side, with the smaller capacity unit.
+    used_bound = (Decimal(used) + Decimal(1).scaleb(Decimal(used).as_tuple().exponent)) * 1024**units[used_unit]
+    capacity_bound = (Decimal(capacity) - Decimal(1).scaleb(Decimal(capacity).as_tuple().exponent)) * 1000**units[capacity_unit]
+    return max(0, int(capacity_bound - used_bound))
 
 
 def plan_replacement(remote, owned, files, limits):
@@ -67,6 +87,27 @@ class UploadNotSubmitted(ActionNeeded):
 
 class Publisher:
     def __init__(self,store,browsers): self.store=store; self.browsers=browsers
+
+    async def source_limits(self, max_file_bytes):
+        ctx = await self.browsers.context('chatgpt')
+        page = await ctx.new_page()
+        try:
+            await page.goto(STORAGE_URL, wait_until='domcontentloaded', timeout=30000)
+            indicator = page.get_by_role('progressbar', name=STORAGE_LABEL)
+            await indicator.wait_for(state='visible', timeout=10000)
+            if page.url != STORAGE_URL or await indicator.count() != 1:
+                raise ActionNeeded('The exact account storage view could not be confirmed.')
+            label = await indicator.get_attribute('aria-label')
+            if label is None:
+                snapshot = await indicator.aria_snapshot()
+                match = re.match(r'^- progressbar "([^"]+)"', snapshot)
+                label = match.group(1) if match else ''
+            return {'max_files': 4, 'max_file_bytes': max_file_bytes,
+                    'available_bytes': storage_headroom(label)}
+        except PlaywrightTimeout as exc:
+            raise ActionNeeded('Account storage usage could not be confirmed in dedicated Chrome.') from exc
+        finally:
+            await page.close()
 
     async def open_sources(self, project):
         """Open the inline Sources view for inspection without changing any Sources."""

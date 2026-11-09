@@ -179,3 +179,14 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
         asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
     assert chooser.set_files.await_count == 2
     assert publisher.verify_source.await_count == 1
+
+def test_storage_headroom_is_conservative_and_rejects_unknown_format():
+    import pytest
+    from onq.browser import ActionNeeded
+    from onq.publisher import storage_headroom
+
+    remaining = storage_headroom('986 MB of 20 GB used')
+    assert 17_000_000_000 < remaining < 19_000_000_000
+    assert storage_headroom('20 GB of 20 GB used') == 0
+    with pytest.raises(ActionNeeded, match='storage'):
+        storage_headroom('Storage is loading')

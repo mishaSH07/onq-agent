@@ -76,10 +76,12 @@ def state():
 async def run(request:Request):
     data=await request.json(); mode=data.get('mode','sync'); cids=data.get('courses')
     if mode not in ('sync','build','publish','discover','verify'): raise ValueError('Invalid action')
-    if mode in ('publish','verify'):raise ActionNeeded('Automatic ChatGPT uploads are disabled. Use Ready for ChatGPT to prepare a manual upload.')
+    if mode=='verify':
+        raise ActionNeeded('The legacy ChatGPT publishing check is disabled.')
+    if mode=='publish' and (not cids or len(cids)!=1 or not service.publishing_verified(course(cids[0]))):
+        raise ActionNeeded('ChatGPT publishing is disabled until the selected project passes the app pilot.')
     if cids is not None:
         for cid in cids: course(cid)
-    if mode=='verify' and (not cids or len(cids)!=1): raise ValueError('Select one course for cloud verification')
     service.start(cids,mode)
     return {'queued':True}
 

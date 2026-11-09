@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 from .store import now
 from .browser import Browsers,SignInNeeded,ActionNeeded
 from .collector import Collector
-from .publisher import Publisher
+from .publisher import Publisher, project_url
 from .scheduling import next_run
 from .bundles import build
 from .handoff import Handoff
@@ -14,6 +14,11 @@ class Service:
     def __init__(self,store):
         self.store=store; self.browsers=Browsers(store); self.collector=Collector(store,self.browsers)
         self.publisher=Publisher(store,self.browsers); self.lock=asyncio.Lock(); self.task=None; self.scheduler=None; self.active=None
+
+    def publishing_verified(self, course):
+        approvals = self.store.setting('publishing_verified_projects') or {}
+        return (bool(course.get('project')) and isinstance(approvals, dict)
+                and approvals.get(course['id']) == project_url(course['project']))
 
     def start(self,cids=None,mode='sync',trigger='manual'):
         if self.task and not self.task.done(): raise ActionNeeded('A run is already in progress. Please wait for it to finish.')
@@ -37,6 +42,20 @@ class Service:
                     if mode=='verify':
                         await self.publisher.verify(c)
                         self.store.finish_run(rid,'success','Cloud upload and replacement verified; test files removed.')
+                        continue
+                    if mode=='publish':
+                        if not self.publishing_verified(c):
+                            raise ActionNeeded('Publishing is disabled until the project passes the app pilot.')
+                        harness = HarnessJobs(self.store)
+                        job = await asyncio.to_thread(harness.enqueue, c, trigger)
+                        if not job:
+                            raise ActionNeeded('Collect or import materials before publishing.')
+                        self.active={'course':c['name'],'stage':'Checking project storage'}
+                        limits = await self.publisher.source_limits(min(self.store.setting('max_pdf_mb'), 40) * 1024**2)
+                        self.active={'course':c['name'],'stage':'Publishing and verifying Sources'}
+                        count = await harness.publish_release(job['id'], c, self.publisher, limits)
+                        self.store.update_course(c['id'],cloud_status='Verified')
+                        self.store.finish_run(rid,'success',f'Verified release in project with {count} visible Sources.')
                         continue
                     if mode=='sync':
                         self.store.update_course(c['id'],local_status='Collecting')

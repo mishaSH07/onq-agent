@@ -325,3 +325,22 @@ def test_release_executor_replaces_or_restores_verified_sources(prepared,fail):
         assert events[-2:] == [('remove',old),('upload',new)]
         assert store.latest(course['id'])['cloud_status']=='verified'
     assert not store.setting('cloud_verified')
+
+def test_worker_publish_requires_exact_project_pilot_record(prepared,monkeypatch):
+    from unittest.mock import AsyncMock
+    from onq.service import Service
+
+    store, course, harness = prepared
+    service = Service(store)
+    limits = {'max_files':4,'max_file_bytes':1024,'available_bytes':1024}
+    service.publisher.source_limits = AsyncMock(return_value=limits)
+    execute = AsyncMock(return_value=2)
+    monkeypatch.setattr(HarnessJobs,'publish_release',execute)
+    store.set_setting('publishing_verified_projects',{course['id']:'https://chatgpt.com/g/g-p-other/project'})
+    asyncio.run(service.run([course['id']],'publish'))
+    execute.assert_not_awaited()
+    store.set_setting('publishing_verified_projects',{course['id']:course['project']})
+    asyncio.run(service.run([course['id']],'publish'))
+    execute.assert_awaited_once()
+    assert store.course(course['id'])['cloud_status']=='Verified'
+    assert not store.setting('cloud_verified')

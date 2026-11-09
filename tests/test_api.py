@@ -16,3 +16,22 @@ def test_desktop_protocol_and_local_request_boundary(monkeypatch,tmp_path):
         course=state['courses'][0]
         response=client.post('/api/courses/'+course['id']+'/harness/queue',headers={'X-OnQ-Client':'dashboard'})
         assert response.status_code==409 and 'build bundles' in response.json()['detail']
+
+        from unittest.mock import AsyncMock
+        from onq.app import service
+        from onq.browser import SignInNeeded
+
+        headers={'X-OnQ-Client':'dashboard'}
+        route='/api/courses/'+course['id']+'/chatgpt'
+        sign_in=AsyncMock()
+        probe=AsyncMock()
+        monkeypatch.setattr(service.browsers,'login',sign_in)
+        monkeypatch.setattr(service.publisher,'open_sources',probe)
+        assert client.post(route+'/login').status_code==403
+        assert client.post(route+'/login',headers=headers).json()=={'opened':True}
+        sign_in.assert_awaited_once_with('chatgpt',course['project']+'?tab=sources')
+        assert client.post(route+'/check',headers=headers).json()=={'sources_open':True}
+        probe.assert_awaited_once_with(course['project'])
+        assert not client.get('/api/state').json()['settings']['cloud_verified']
+        probe.side_effect=SignInNeeded('Sign in to ChatGPT')
+        assert client.post(route+'/check',headers=headers).status_code==409

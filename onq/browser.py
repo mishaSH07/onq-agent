@@ -52,7 +52,7 @@ class Browsers:
         ctx.on('close',lambda: self.contexts.pop(service,None))
         return ctx
 
-    async def login(self,service):
+    async def login(self,service,project_sources=None):
         if service=='chatgpt':
             existing=self.manual.get(service)
             if existing and existing.poll() is None:
@@ -63,7 +63,7 @@ class Browsers:
             profile.mkdir(parents=True,exist_ok=True)
             snapshot=self.store.state/'profiles'/('chrome-'+service+'.session')
             if snapshot.exists(): snapshot.replace(snapshot.with_suffix('.before-manual'))
-            self.manual[service]=subprocess.Popen(manual_chrome_command(profile,'https://chatgpt.com/'),
+            self.manual[service]=subprocess.Popen(manual_chrome_command(profile,project_sources or 'https://chatgpt.com/'),
                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             return
         ctx=await self.context(service,True)

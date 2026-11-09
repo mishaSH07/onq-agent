@@ -14,6 +14,10 @@ def project_url(url):
         raise ValueError('Use the actual https://chatgpt.com/g/g-p-…/project URL.')
     return url.rstrip('/') if url.rstrip('/').endswith('/project') else url.rstrip('/')+'/project'
 
+def sources_url(project):
+    return project_url(project) + '?tab=sources'
+
+
 def plan_replacement(remote, owned, files, limits):
     """Plan from an exact project inventory and prior independently verified ownership."""
     max_files, max_file_bytes, available_bytes = (
@@ -60,7 +64,7 @@ class Publisher:
 
     async def open_sources(self, project):
         """Open the inline Sources view for inspection without changing any Sources."""
-        destination = project_url(project) + '?tab=sources'
+        destination = sources_url(project)
         ctx = await self.browsers.context('chatgpt')
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         try:

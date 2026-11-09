@@ -10,8 +10,8 @@ from fastapi.staticfiles import StaticFiles
 from .store import Store,CATEGORIES,validate_library
 from .service import Service
 from .scheduling import validate_schedule,next_run
-from .publisher import project_url
-from .browser import ActionNeeded
+from .publisher import project_url, sources_url
+from .browser import ActionNeeded, SignInNeeded
 from .version import PROTOCOL_VERSION,APP_VERSION
 from .handoff import Handoff
 from .harness_jobs import HarnessJobs
@@ -92,6 +92,27 @@ def queue_harness(cid):
     job=HarnessJobs(store).enqueue(course(cid),'manual')
     if not job:raise ActionNeeded('Set this course project destination and build bundles before queuing an agent job.')
     return job
+
+@app.post('/api/courses/{cid}/chatgpt/login')
+async def login_course_chatgpt(cid):
+    idle()
+    destination = sources_url(course(cid)['project'])
+    async with service.lock:
+        await service.browsers.login('chatgpt', destination)
+    return {'opened': True}
+
+
+@app.post('/api/courses/{cid}/chatgpt/check')
+async def check_course_chatgpt(cid):
+    idle()
+    project = course(cid)['project']
+    async with service.lock:
+        try:
+            await service.publisher.open_sources(project)
+        except SignInNeeded as exc:
+            raise ActionNeeded(str(exc)) from exc
+    return {'sources_open': True}
+
 
 @app.post('/api/login/{name}')
 async def login(name):

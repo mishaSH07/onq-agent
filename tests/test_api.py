@@ -24,13 +24,13 @@ def test_desktop_protocol_and_local_request_boundary(monkeypatch,tmp_path):
         headers={'X-OnQ-Client':'dashboard'}
         route='/api/courses/'+course['id']+'/chatgpt'
         sign_in=AsyncMock()
-        probe=AsyncMock()
+        probe=AsyncMock(return_value=['original.pdf'])
         monkeypatch.setattr(service.browsers,'login',sign_in)
-        monkeypatch.setattr(service.publisher,'open_sources',probe)
+        monkeypatch.setattr(service.publisher,'inspect_sources',probe)
         assert client.post(route+'/login').status_code==403
         assert client.post(route+'/login',headers=headers).json()=={'opened':True}
         sign_in.assert_awaited_once_with('chatgpt',course['project']+'?tab=sources')
-        assert client.post(route+'/check',headers=headers).json()=={'sources_open':True}
+        assert client.post(route+'/check',headers=headers).json()=={'sources_open':True,'visible_files':['original.pdf']}
         probe.assert_awaited_once_with(course['project'])
         assert not client.get('/api/state').json()['settings']['cloud_verified']
         probe.side_effect=SignInNeeded('Sign in to ChatGPT')

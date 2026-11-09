@@ -108,10 +108,10 @@ async def check_course_chatgpt(cid):
     project = course(cid)['project']
     async with service.lock:
         try:
-            await service.publisher.open_sources(project)
+            names = await service.publisher.inspect_sources(project)
         except SignInNeeded as exc:
             raise ActionNeeded(str(exc)) from exc
-    return {'sources_open': True}
+    return {'sources_open': True, 'visible_files': names}
 
 
 @app.post('/api/login/{name}')

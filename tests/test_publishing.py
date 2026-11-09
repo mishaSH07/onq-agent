@@ -79,3 +79,21 @@ def test_replacement_preflight_rejects_unowned_name_and_changed_identity():
         plan_replacement(remote, {}, files, limits)
     with pytest.raises(ActionNeeded, match='ownership'):
         plan_replacement(remote, {'user-1':{'name':'old.pdf','hash':'old'}}, files, limits)
+
+def test_sources_inventory_reports_observed_names_and_rejects_duplicates():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    import pytest
+    from onq.browser import ActionNeeded
+    from onq.publisher import Publisher
+
+    project = 'https://chatgpt.com/g/g-p-example/project'
+    actions = Mock(evaluate_all=AsyncMock(return_value=['Actions for original.pdf','Actions for pilot.txt']))
+    page = Mock(url=project+'?tab=sources')
+    page.get_by_role.return_value.filter.return_value.get_by_role.return_value = actions
+    publisher = Publisher(None, None)
+    publisher.open_sources = AsyncMock(return_value=page)
+    assert asyncio.run(publisher.inspect_sources(project)) == ['original.pdf','pilot.txt']
+    actions.evaluate_all.return_value=['Actions for pilot.txt','Actions for pilot.txt']
+    with pytest.raises(ActionNeeded, match='ambiguous'):
+        asyncio.run(publisher.inspect_sources(project))

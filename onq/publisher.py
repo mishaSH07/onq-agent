@@ -86,6 +86,22 @@ class Publisher:
             raise ActionNeeded('The exact Sources destination or its controls could not be confirmed.')
         return page
 
+    async def inspect_sources(self, project):
+        """Read visible file rows without treating them as ownership or a quota signal."""
+        page = await self.open_sources(project)
+        prefix = 'Actions for '
+        controls = page.get_by_role('button', name=re.compile(r'^Actions for .+'))
+        rows = page.get_by_role('listitem').filter(has=controls)
+        labels = await rows.get_by_role('button', name=re.compile(r'^Actions for .+')).evaluate_all(
+            "(buttons) => buttons.map(button => button.getAttribute('aria-label'))"
+        )
+        if page.url != sources_url(project):
+            raise ActionNeeded('The exact Sources destination changed during inspection.')
+        if any(not label or not label.startswith(prefix) or not label[len(prefix):].strip()
+               for label in labels) or len(set(labels)) != len(labels):
+            raise ActionNeeded('Visible Source names are ambiguous.')
+        return [label[len(prefix):] for label in labels]
+
     async def open(self,project):
         ctx=await self.browsers.context('chatgpt')
         page=ctx.pages[0] if ctx.pages else await ctx.new_page()

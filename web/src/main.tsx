@@ -28,6 +28,7 @@ function uploadStatus(c:Course){return !c.handoff?.total?'Build bundles first':c
 function App(){
  const [state,setState]=useState<State|null>(null),[page,setPage]=useState('Overview'),[query,setQuery]=useState(''),[term,setTerm]=useState('Selected courses');
  const [uploadCourse,setUploadCourse]=useState<Course|null>(null);
+ const [sourceChecks,setSourceChecks]=useState<Record<string,{project:string,count:number}>>({});
  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[pending,setPending]=useState(false),[edit,setEdit]=useState<Course|null>(null);
  const [selected,setSelected]=useState<Course|null>(null),[library,setLibrary]=useState<{items:Item[],releases:Release[]}|null>(null),[versions,setVersions]=useState<{title:string,rows:Version[]}|null>(null);
  const [settings,setSettings]=useState<State['settings']|null>(null),[importPath,setImportPath]=useState('');
@@ -65,10 +66,14 @@ function App(){
   <h2>ChatGPT Publishing</h2>
   <p>Check access to the saved project's Sources in dedicated Chrome. A successful check confirms the page opened. Publishing stays disabled during the replacement pilot.</p>
   {enabled.filter(c=>c.project).map(c=><div className="list-row" key={c.id}>
-   <div><b>{c.name}</b><small>{c.project}</small></div>
+   <div><b>{c.name}</b><small>{c.project}</small>{sourceChecks[c.id]?.project===c.project&&<small>{sourceChecks[c.id].count} visible file Sources at last check</small>}</div>
    <div className="button-row">
     <button disabled={busy} onClick={()=>action(()=>api(`/courses/${c.id}/chatgpt/login`,'POST'),'Sign in in dedicated Chrome, then use its menu to exit before checking Sources.')}>Open dedicated Chrome</button>
-    <button disabled={busy} onClick={()=>action(()=>api(`/courses/${c.id}/chatgpt/check`,'POST'),`${c.name} Sources opened. No files were changed.`)}>Check Sources</button>
+    <button disabled={busy} onClick={()=>action(async()=>{
+     setSourceChecks(previous=>({...previous,[c.id]:{project:'',count:0}}));
+     const checked:{visible_files:string[]}=await api(`/courses/${c.id}/chatgpt/check`,'POST');
+     setSourceChecks(previous=>({...previous,[c.id]:{project:c.project,count:checked.visible_files.length}}));
+    },`${c.name} Sources checked. No files were changed.`)}>Check Sources</button>
    </div>
   </div>)}
  </section>}

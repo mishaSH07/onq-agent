@@ -97,3 +97,40 @@ def test_sources_inventory_reports_observed_names_and_rejects_duplicates():
     actions.evaluate_all.return_value=['Actions for pilot.txt','Actions for pilot.txt']
     with pytest.raises(ActionNeeded, match='ambiguous'):
         asyncio.run(publisher.inspect_sources(project))
+
+def test_inline_source_verification_hashes_and_disposes_download(tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    import pytest
+    from onq.browser import ActionNeeded
+    from onq.publisher import Publisher
+    from onq.store import digest
+
+    project = 'https://chatgpt.com/g/g-p-example/project'
+    name = 'pilot.txt'
+    payload = b'pilot version two'
+    path = tmp_path/name
+    path.write_bytes(payload)
+    download = MagicMock(suggested_filename=name, path=AsyncMock(return_value=path), delete=AsyncMock())
+    event = MagicMock()
+    async def downloaded():
+        return download
+    type(event).value = property(lambda self: downloaded())
+    chooser = MagicMock()
+    chooser.__aenter__.return_value = event
+    page = MagicMock(url=project+'?tab=sources', expect_download=MagicMock(return_value=chooser))
+    menu = MagicMock(count=AsyncMock(return_value=1))
+    control = MagicMock(count=AsyncMock(return_value=1),click=AsyncMock(),wait_for=AsyncMock())
+    menu.get_by_role.return_value = control
+    page.get_by_role.return_value = menu
+    publisher = Publisher(None, None)
+    publisher.open_sources = AsyncMock(return_value=page)
+    publisher.source_action = AsyncMock(return_value=control)
+    assert asyncio.run(publisher.verify_source(project,name,digest(payload),len(payload))) is None
+    download.delete.assert_awaited_once()
+    publisher.source_action.assert_awaited_once_with(page, name)
+
+    path.write_bytes(b'wrong version!!')
+    with pytest.raises(ActionNeeded,match='does not match'):
+        asyncio.run(publisher.verify_source(project,name,digest(payload),len(payload)))
+    assert download.delete.await_count == 2

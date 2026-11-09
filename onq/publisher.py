@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+from hashlib import file_digest
 from playwright.async_api import TimeoutError as PlaywrightTimeout
 from .browser import ActionNeeded,SignInNeeded
 from .store import digest
@@ -101,6 +102,47 @@ class Publisher:
                for label in labels) or len(set(labels)) != len(labels):
             raise ActionNeeded('Visible Source names are ambiguous.')
         return [label[len(prefix):] for label in labels]
+
+    async def source_action(self, page, name):
+        label = 'Actions for ' + name
+        buttons = page.get_by_role('button', name=label, exact=True)
+        row = page.get_by_role('listitem').filter(has=buttons)
+        action = row.get_by_role('button', name=label, exact=True)
+        if await row.count() != 1 or await action.count() != 1:
+            raise ActionNeeded('The exact Source row could not be identified.')
+        return action
+
+    async def verify_source(self, project, name, expected_hash, expected_size):
+        """Compare the exact Source's downloaded bytes without adopting ownership."""
+        page = await self.open_sources(project)
+        destination = sources_url(project)
+        action = await self.source_action(page, name)
+        download = None
+        try:
+            if page.url != destination:
+                raise ActionNeeded('The exact Sources destination changed before readback.')
+            await action.click(timeout=10000)
+            menu = page.get_by_role('menu', name='Actions for ' + name, exact=True)
+            control = menu.get_by_role('menuitem', name='Download', exact=True)
+            await control.wait_for(state='visible', timeout=10000)
+            if page.url != destination or await menu.count() != 1 or await control.count() != 1:
+                raise ActionNeeded('The exact Source download control could not be confirmed.')
+            async with page.expect_download(timeout=20000) as event:
+                await control.click(timeout=10000)
+            download = await event.value
+            path = await asyncio.wait_for(download.path(), timeout=30)
+            if page.url != destination:
+                raise ActionNeeded('The exact Sources destination changed during readback.')
+            if download.suggested_filename != name or path.stat().st_size != expected_size:
+                raise ActionNeeded('The downloaded Source does not match the expected file.')
+            with path.open('rb') as stream:
+                if file_digest(stream, 'sha256').hexdigest() != expected_hash:
+                    raise ActionNeeded('The downloaded Source does not match the expected file.')
+        except (PlaywrightTimeout, TimeoutError, OSError) as exc:
+            raise ActionNeeded('The exact Source download could not be verified.') from exc
+        finally:
+            if download is not None:
+                await download.delete()
 
     async def open(self,project):
         ctx=await self.browsers.context('chatgpt')

@@ -88,6 +88,53 @@ class HarnessJobs:
             raise ActionNeeded('The upload record changed during submission; review Sources.')
         return 'owned'
 
+    async def remove_staged(self, jid, course, name, browser, limits):
+        """Journal removal only when an owned obsolete Source has recoverable bytes."""
+        job = self.validate(jid, course)
+        desired = {file['upload_name'] for file in job['files']}
+        if job.get('format') != 'compact-v1' or name in desired:
+            raise ActionNeeded('Only an obsolete Source may be removed for this compact snapshot.')
+        project = job['project']
+        owned = {row['name']: row for row in self.store.rows(
+            "SELECT * FROM source_uploads WHERE project=? AND course=? AND status='owned'",
+            (project, course['id'])
+        )}
+        prior = owned.get(name)
+        if prior is None:
+            raise ActionNeeded('App ownership is absent or a previous removal needs reconciliation.')
+        backup = (self.store.root / prior['backup']).resolve()
+        if (not backup.is_relative_to(self.store.root) or backup.name != name
+                or not backup.is_file() or backup.stat().st_size != prior['size']
+                or digest(backup.read_bytes()) != prior['hash']):
+            raise ActionNeeded('The rollback backup is missing or does not match.')
+        names = await browser.inspect_sources(project)
+        if name not in names:
+            raise ActionNeeded('The owned Source was not found; reconcile before removal.')
+        relevant = {existing: record for existing, record in owned.items()
+                    if existing == name or existing in desired}
+        plan = plan_replacement([{'id': existing, 'name': existing} for existing in names],
+                                relevant, job['files'], limits)
+        if sum(file['size'] for file in plan['upload']) + prior['size'] > limits['available_bytes']:
+            raise ActionNeeded('Available storage cannot cover both replacement and rollback.')
+        if prior['size'] > limits['max_file_bytes']:
+            raise ActionNeeded('The rollback backup exceeds the confirmed file size limit.')
+        key = (project, name, course['id'])
+        with self.store.connect() as db:
+            updated = db.execute(
+                "UPDATE source_uploads SET status='removing',updated=? "
+                "WHERE project=? AND name=? AND course=? AND status='owned'", (now(), *key)
+            ).rowcount
+        if not updated:
+            raise ActionNeeded('The Source ownership record changed before removal.')
+        await browser.remove_source(project, name, prior['hash'], prior['size'], names)
+        with self.store.connect() as db:
+            updated = db.execute(
+                "UPDATE source_uploads SET status='removed',updated=? "
+                "WHERE project=? AND name=? AND course=? AND status='removing'", (now(), *key)
+            ).rowcount
+        if not updated:
+            raise ActionNeeded('The removal record changed; review Sources before continuing.')
+
     def snapshot(self,c,release):
         source_root=(self.store.root/release['path']).resolve()
         if not source_root.is_relative_to(self.store.root):raise ValueError('Bundle is outside the library')

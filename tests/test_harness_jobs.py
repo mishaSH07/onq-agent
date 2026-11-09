@@ -206,3 +206,37 @@ def test_successful_source_upload_records_backup_and_reuses_owned_file(prepared)
     assert digest((store.root/row['backup']).read_bytes()) == file['hash']
     browser.upload_source.assert_awaited_once()
     browser.verify_source.assert_awaited_once()
+
+def test_removal_requires_owned_obsolete_file_intact_backup_and_observed_completion(prepared):
+    from unittest.mock import AsyncMock, Mock
+    from onq.browser import ActionNeeded
+
+    store, course, harness = prepared
+    original_job = harness.enqueue(course)
+    file = original_job['files'][0]
+    name = file['upload_name']
+    browser = Mock(inspect_sources=AsyncMock(return_value=[]),
+                   upload_source=AsyncMock(),remove_source=AsyncMock())
+    limits = {'max_files':4,'max_file_bytes':100000,'available_bytes':100000}
+    asyncio.run(harness.upload_staged(original_job['id'],course,name,browser,limits))
+    with pytest.raises(ActionNeeded,match='obsolete'):
+        asyncio.run(harness.remove_staged(original_job['id'],course,name,browser,limits))
+    store.ingest(course,'one','Lecture','https://example.test/one',b'# New content','lesson.md','lectures')
+    build(store,course)
+    replacement = harness.enqueue(course)
+    browser.inspect_sources.return_value=['original.pdf',name]
+    backup = store.root/original_job['path']/name
+    contents = backup.read_bytes()
+    backup.write_bytes(b'bad')
+    with pytest.raises(ActionNeeded,match='backup'):
+        asyncio.run(harness.remove_staged(replacement['id'],course,name,browser,limits))
+    browser.remove_source.assert_not_awaited()
+    backup.write_bytes(contents)
+
+    browser.remove_source.side_effect=ActionNeeded('outcome uncertain')
+    with pytest.raises(ActionNeeded,match='uncertain'):
+        asyncio.run(harness.remove_staged(replacement['id'],course,name,browser,limits))
+    assert store.rows('SELECT status FROM source_uploads') == [{'status':'removing'}]
+    with pytest.raises(ActionNeeded,match='ownership'):
+        asyncio.run(harness.remove_staged(replacement['id'],course,name,browser,limits))
+    browser.remove_source.assert_awaited_once()

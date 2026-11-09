@@ -126,7 +126,7 @@ def test_inline_source_verification_hashes_and_disposes_download(tmp_path):
     publisher = Publisher(None, None)
     publisher.open_sources = AsyncMock(return_value=page)
     publisher.source_action = AsyncMock(return_value=control)
-    assert asyncio.run(publisher.verify_source(project,name,digest(payload),len(payload))) is None
+    assert asyncio.run(publisher.verify_source(project,name,digest(payload),len(payload))) is page
     download.delete.assert_awaited_once()
     publisher.source_action.assert_awaited_once_with(page, name)
 

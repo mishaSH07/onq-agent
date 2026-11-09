@@ -147,6 +147,28 @@ class Publisher:
         finally:
             if download is not None:
                 await download.delete()
+        return page
+
+    async def remove_source(self, project, name, expected_hash, expected_size, before):
+        """Remove a byte-verified Source and confirm the exact remaining inventory."""
+        page = await self.verify_source(project, name, expected_hash, expected_size)
+        if name not in before or set(await self.source_names(page, project)) != set(before):
+            raise ActionNeeded('Sources changed before removal; refresh the replacement plan.')
+        action = await self.source_action(page, name)
+        menu = page.get_by_role('menu', name='Actions for ' + name, exact=True)
+        delete = menu.get_by_role('menuitem', name='Delete', exact=True)
+        try:
+            if not await menu.count():
+                await action.click(timeout=10000)
+            await delete.wait_for(state='visible', timeout=10000)
+            if page.url != sources_url(project) or await menu.count() != 1 or await delete.count() != 1:
+                raise ActionNeeded('The exact Source delete control could not be confirmed.')
+            await delete.click(timeout=10000)
+            await action.wait_for(state='detached', timeout=15000)
+        except PlaywrightTimeout as exc:
+            raise ActionNeeded('The removal outcome is uncertain. Reconcile Sources before retrying.') from exc
+        if set(await self.inspect_sources(project)) != set(before) - {name}:
+            raise ActionNeeded('The Sources list could not be confirmed after removal.')
 
     async def upload_source(self, project, path, expected_hash, expected_size, limits):
         """Submit one absent file and verify its bytes after reopening Sources."""

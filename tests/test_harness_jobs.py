@@ -381,11 +381,16 @@ def test_scoped_pilot_proves_rollback_and_replacement_without_enabling_productio
         with pytest.raises(ActionNeeded, match='uncertain'):
             asyncio.run(run_pilot(store,course,browser))
         pending, = interrupted
-        sources.add(pending)
+        sources.add('unexpected.pdf')
         with pytest.raises(ActionNeeded, match='inventory'):
             asyncio.run(review_pilot_upload(store,course,browser,pending))
+        sources.remove('unexpected.pdf')
+        sources.add(pending)
+        assert asyncio.run(review_pilot_upload(store,course,browser,pending)) == 'reconciled'
+        with pytest.raises(ActionNeeded, match='ownership'):
+            asyncio.run(run_pilot(store,course,browser))
         sources.remove(pending)
-        assert asyncio.run(review_pilot_upload(store,course,browser,pending)) == pending
+        assert asyncio.run(review_pilot_upload(store,course,browser,pending)) == 'absent-reviewed'
     result = asyncio.run(run_pilot(store,course,browser))
     assert result == 4
     assert originals < sources

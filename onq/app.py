@@ -136,10 +136,10 @@ async def review_chatgpt_pilot(cid, request: Request):
     idle()
     async with service.lock:
         try:
-            reviewed = await review_pilot_upload(store, course(cid), service.publisher, name)
+            status = await review_pilot_upload(store, course(cid), service.publisher, name)
         except SignInNeeded as exc:
             raise ActionNeeded(str(exc)) from exc
-    return {'reviewed': reviewed}
+    return {'reviewed': name, 'status': status}
 
 
 @app.post('/api/courses/{cid}/chatgpt/pilot')

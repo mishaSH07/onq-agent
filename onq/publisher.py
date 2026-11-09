@@ -171,18 +171,22 @@ class Publisher:
         destination = sources_url(project)
         action = await self.source_action(page, name)
         download = None
+        step = "opening the exact Source menu"
         try:
             if page.url != destination:
                 raise ActionNeeded('The exact Sources destination changed before readback.')
             await action.click(timeout=10000)
             menu = page.get_by_role('menu', name='Actions for ' + name, exact=True)
             control = menu.get_by_role('menuitem', name='Download', exact=True)
+            step = 'waiting for the Download menu item'
             await control.wait_for(state='visible', timeout=10000)
             if page.url != destination or await menu.count() != 1 or await control.count() != 1:
                 raise ActionNeeded('The exact Source download control could not be confirmed.')
+            step = "waiting for Chrome to start the download"
             async with page.expect_download(timeout=20000) as event:
                 await control.click(timeout=10000)
             download = await event.value
+            step = "reading the downloaded bytes"
             path = await asyncio.wait_for(download.path(), timeout=30)
             if page.url != destination:
                 raise ActionNeeded('The exact Sources destination changed during readback.')
@@ -192,7 +196,7 @@ class Publisher:
                 if file_digest(stream, 'sha256').hexdigest() != expected_hash:
                     raise ActionNeeded('The downloaded Source does not match the expected file.')
         except (PlaywrightTimeout, TimeoutError, OSError) as exc:
-            raise ActionNeeded('The exact Source download could not be verified.') from exc
+            raise ActionNeeded(f'The exact Source download could not be verified while {step}.') from exc
         finally:
             if download is not None:
                 await download.delete()

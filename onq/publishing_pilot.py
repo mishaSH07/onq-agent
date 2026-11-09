@@ -20,7 +20,7 @@ def check_pilot_course(course):
 
 
 async def review_pilot_upload(store, course, browser, name):
-    """Allow one retry of an absent synthetic first upload after explicit review."""
+    """Reconcile the first synthetic upload without claiming deletion ownership."""
     check_pilot_course(course)
     folder = store.state / 'publishing-pilot'
     if not (folder / 'state' / 'library.sqlite3').is_file():
@@ -30,7 +30,7 @@ async def review_pilot_upload(store, course, browser, name):
     if not cid or pilot.setting('pilot_first_name') or not name.startswith('onqa-pilot'):
         raise ActionNeeded('Only the pending first synthetic upload can be reviewed here.')
     pending = pilot.rows(
-        "SELECT job,name,hash,size FROM source_uploads WHERE project=? AND course=? AND status='pending'",
+        "SELECT job,name,hash,size,status FROM source_uploads WHERE project=? AND course=? AND status IN ('pending','reconciled')",
         (PILOT_PROJECT, cid)
     )
     if len(pending) != 1 or pending[0]['name'] != name:
@@ -42,17 +42,23 @@ async def review_pilot_upload(store, course, browser, name):
     file = job['files'][0]
     if (file['upload_name'], file['hash'], file['size']) != (name, pending[0]['hash'], pending[0]['size']):
         raise ActionNeeded('The staged pilot bytes do not match the pending upload.')
-    if set(await browser.inspect_sources(PILOT_PROJECT)) != ORIGINALS:
+    inventory = set(await browser.inspect_sources(PILOT_PROJECT))
+    if inventory == ORIGINALS | {name}:
+        await browser.verify_source(PILOT_PROJECT, name, file['hash'], file['size'])
+        status = 'reconciled'
+    elif inventory == ORIGINALS:
+        status = 'absent-reviewed'
+    else:
         raise ActionNeeded('The exact original Sources inventory was not confirmed; retry remains blocked.')
     with pilot.connect() as db:
         changed = db.execute(
-            "UPDATE source_uploads SET status='absent-reviewed',updated=? "
-            "WHERE project=? AND name=? AND job=? AND status='pending'",
-            (now(), PILOT_PROJECT, name, job['id'])
+            "UPDATE source_uploads SET status=?,updated=? "
+            "WHERE project=? AND name=? AND job=? AND status=?",
+            (status, now(), PILOT_PROJECT, name, job['id'], pending[0]['status'])
         ).rowcount
     if not changed:
         raise ActionNeeded('The pending pilot record changed during review.')
-    return name
+    return status
 
 
 async def run_pilot(store, course, browser):

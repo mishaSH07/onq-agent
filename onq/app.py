@@ -14,6 +14,7 @@ from .publisher import project_url, sources_url
 from .browser import ActionNeeded, SignInNeeded
 from .version import PROTOCOL_VERSION,APP_VERSION
 from .handoff import Handoff
+from .migration import review_migration
 from .harness_jobs import HarnessJobs
 from .publishing_pilot import PILOT_PROJECT, check_pilot_course, pilot_upload_status, review_pilot_upload
 from .browser import chrome_executable
@@ -158,6 +159,19 @@ async def login_course_chatgpt(cid):
     async with service.lock:
         await service.browsers.login('chatgpt', destination)
     return {'opened': True}
+
+
+@app.post('/api/courses/{cid}/chatgpt/migration-review')
+async def review_course_migration(cid, request: Request):
+    data = await request.json()
+    if not isinstance(data, dict) or any(not isinstance(data.get(key), str) for key in ('job', 'backup')):
+        raise ValueError('Provide the staged job and Source backup identifiers.')
+    idle()
+    async with service.lock:
+        try:
+            return await review_migration(store, course(cid), data['job'], data['backup'], service.publisher)
+        except SignInNeeded as exc:
+            raise ActionNeeded(str(exc)) from exc
 
 
 @app.post('/api/courses/{cid}/chatgpt/backup')

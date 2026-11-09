@@ -439,3 +439,34 @@ def test_automatic_publish_runs_only_after_successful_sync_with_exact_opt_in(pre
     store.update_course(course['id'],project='https://chatgpt.com/g/g-p-other/project')
     asyncio.run(service.run([course['id']],'sync','schedule'))
     assert service.publish_job.await_count==1
+
+def test_migration_review_verifies_exact_backups_and_never_mutates_sources(prepared):
+    import json
+    from unittest.mock import AsyncMock, Mock
+    from onq.browser import ActionNeeded
+    from onq.migration import review_migration
+
+    store, course, harness = prepared
+    job = harness.enqueue(course)
+    backup_id = 'a'*32
+    folder = store.root/'Cloud Source Backups'/course['id']/backup_id
+    folder.mkdir(parents=True)
+    backup = folder/'01.bin'
+    backup.write_bytes(b'legacy bytes')
+    manifest = {'project':job['project'],'files':[
+        {'file':'01.bin','name':'legacy.pdf','size':12,'sha256':digest(b'legacy bytes')}
+    ]}
+    (folder/'manifest.json').write_text(json.dumps(manifest),encoding='utf-8')
+    page = object()
+    browser = Mock(open_sources=AsyncMock(return_value=page),
+                   source_names=AsyncMock(return_value=['legacy.pdf']),
+                   verify_source_on_page=AsyncMock(),confirm_source_inventory=AsyncMock(),
+                   source_limits=AsyncMock(return_value={'max_files':4,'max_file_bytes':100000,'available_bytes':100000}))
+    result = asyncio.run(review_migration(store,course,job['id'],backup_id,browser))
+    assert result['existing']==['legacy.pdf'] and result['minimum_removals']==0
+    browser.verify_source_on_page.assert_awaited_once_with(page,job['project'],'legacy.pdf',digest(b'legacy bytes'),12)
+    backup.write_bytes(b'wrong bytes!')
+    with pytest.raises(ActionNeeded,match='backup bytes'):
+        asyncio.run(review_migration(store,course,job['id'],backup_id,browser))
+    assert browser.verify_source_on_page.await_count==1
+    assert not store.setting('cloud_verified')

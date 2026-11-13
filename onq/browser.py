@@ -17,6 +17,10 @@ def manual_chrome_command(profile,url):
 class SignInNeeded(Exception): pass
 class ActionNeeded(Exception): pass
 
+class SharedBrowserBlocker(ActionNeeded):
+    """User action in dedicated Chrome is needed before other projects can proceed."""
+
+
 class Browsers:
     def __init__(self,store):
         self.store=store; self.pw=None; self.contexts={}; self.manual={}
@@ -24,7 +28,7 @@ class Browsers:
     async def context(self,service,visible=False):
         manual=self.manual.get(service)
         if manual and manual.poll() is None:
-            raise ActionNeeded('Finish sign-in in the normal Chrome window, close that dedicated window, then retry.')
+            raise SharedBrowserBlocker('Finish sign-in in the normal Chrome window, close that dedicated window, then retry.')
         if self.pw is None: self.pw=await async_playwright().start()
         existing=self.contexts.get(service)
         if existing:
@@ -39,7 +43,7 @@ class Browsers:
                 accept_downloads=True, chromium_sandbox=True, viewport={'width':1280,'height':860},
                 args=['--no-first-run'])
         except Exception as exc:
-            raise ActionNeeded('Chrome could not open the dedicated profile. Close its other dedicated sign-in windows and retry. Your ordinary Chrome windows can stay open.') from exc
+            raise SharedBrowserBlocker('Chrome could not open the dedicated profile. Close its other dedicated sign-in windows and retry. Your ordinary Chrome windows can stay open.') from exc
         self.contexts[service]=ctx
         session=self.store.state/'profiles'/('chrome-'+service+'.session')
         if session.exists() and os.name=='nt':

@@ -17,7 +17,7 @@ def test_storage_probe_reports_browser_verification_after_waiting_for_storage():
     from onq.browser import ActionNeeded
     from onq.publisher import Publisher
 
-    page = Mock(goto=AsyncMock(), close=AsyncMock(),
+    page = Mock(url="https://chatgpt.com/settings/storage", goto=AsyncMock(), close=AsyncMock(),
                 title=AsyncMock(side_effect=['ChatGPT', 'Just a moment...']))
     page.get_by_role.return_value = Mock(
         count=AsyncMock(return_value=0), wait_for=AsyncMock(side_effect=TimeoutError('Storage missing'))
@@ -201,6 +201,7 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
     publisher.verify_source.assert_awaited_once_with(project,path.name,digest(data),len(data))
 
     from playwright.async_api import TimeoutError
+    publisher.require_chatgpt_access = AsyncMock()
     chooser.set_files.side_effect = TimeoutError('upload stalled')
     with pytest.raises(ActionNeeded, match='outcome is uncertain'):
         asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
@@ -245,6 +246,7 @@ def test_expected_source_inventory_waits_for_hydration_but_stops_on_extra_file()
         asyncio.run(publisher.confirm_source_inventory('project', {'original.pdf','pilot.txt'}))
         sleep.assert_awaited_once()
     publisher.open_sources.assert_awaited_once()
+    publisher.require_chatgpt_access = AsyncMock()
     publisher.source_names = AsyncMock(return_value=['unexpected.pdf'])
     with pytest.raises(ActionNeeded, match='exact expected inventory'):
         asyncio.run(publisher.confirm_source_inventory('project', {'original.pdf','pilot.txt'}))

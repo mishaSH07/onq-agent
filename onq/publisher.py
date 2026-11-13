@@ -10,8 +10,9 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 from uuid import uuid4
-from playwright.async_api import TimeoutError as PlaywrightTimeout
-from .browser import ActionNeeded,SignInNeeded
+from urllib.parse import urlparse
+from playwright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeout
+from .browser import ActionNeeded, SharedBrowserBlocker, SignInNeeded
 from .store import digest, now
 
 def browser_verification_title(title):
@@ -94,6 +95,39 @@ class SourceReadbackTimeout(ActionNeeded):
     """The browser did not finish a readback within its bounded wait."""
 
 
+class UncertainSourceOperation(ActionNeeded):
+    """A temporary failure may have interrupted a remote write or its verification."""
+
+
+class TemporaryBrowserFailure(ActionNeeded):
+    """A navigation timed out before the destination could be read."""
+
+
+RETRY_DELAYS = (1, 2)
+TEMPORARY_CHROME_ERRORS = re.compile(
+    r'net::ERR_(?:TIMED_OUT|CONNECTION_(?:RESET|CLOSED|TIMED_OUT|ABORTED)|'
+    r'INTERNET_DISCONNECTED|NETWORK_CHANGED|NAME_NOT_RESOLVED)\b'
+)
+
+
+def temporary_failure(exc):
+    return (isinstance(exc, (TemporaryBrowserFailure, SourceReadbackTimeout))
+            or isinstance(exc, PlaywrightError) and bool(TEMPORARY_CHROME_ERRORS.search(str(exc))))
+
+
+async def retry_read(operation, *args):
+    """Retry only reads with evidence of a temporary failure."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            return await operation(*args)
+        except Exception as exc:
+            if not temporary_failure(exc):
+                raise
+            if delay is None:
+                raise ActionNeeded('ChatGPT did not respond after retries. Check your connection and try again.') from exc
+        await asyncio.sleep(delay)
+
+
 class Publisher:
     def __init__(self,store,browsers):
         self.store=store
@@ -102,8 +136,9 @@ class Publisher:
 
     async def require_chatgpt_access(self, page):
         if browser_verification_title(await page.title()):
-            raise ActionNeeded('Complete browser verification yourself in dedicated Chrome, then retry.')
-        if await page.get_by_role('button', name='Log in', exact=True).count():
+            raise SharedBrowserBlocker('Complete browser verification yourself in dedicated Chrome, then retry.')
+        login_redirect = urlparse(page.url).hostname == 'auth.openai.com'
+        if login_redirect or await page.get_by_role('button', name='Log in', exact=True).count():
             raise SignInNeeded('Sign in to ChatGPT in the dedicated browser, then retry.')
 
     async def source_limits(self, max_file_bytes):
@@ -117,7 +152,7 @@ class Publisher:
             if retrying:
                 await self.require_chatgpt_access(page)
             if not retrying or page.url != STORAGE_URL:
-                await page.goto(STORAGE_URL, wait_until='domcontentloaded', timeout=30000)
+                await self.navigate(page, STORAGE_URL, wait_until='domcontentloaded', timeout=30000)
             await self.require_chatgpt_access(page)
             indicator = page.get_by_role('progressbar', name=STORAGE_LABEL)
             await indicator.wait_for(state='visible', timeout=10000)
@@ -148,15 +183,19 @@ class Publisher:
             if not keep_open:
                 await page.close()
 
+    async def navigate(self, page, url, **options):
+        try:
+            await page.goto(url, **options)
+        except PlaywrightTimeout as exc:
+            await self.require_chatgpt_access(page)
+            raise TemporaryBrowserFailure('ChatGPT did not finish loading.') from exc
+
     async def open_sources(self, project):
         """Open the inline Sources view for inspection without changing any Sources."""
         destination = sources_url(project)
         ctx = await self.browsers.context('chatgpt')
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-        try:
-            await page.goto(destination, wait_until='domcontentloaded', timeout=30000)
-        except PlaywrightTimeout as exc:
-            raise ActionNeeded('The ChatGPT project did not finish loading.') from exc
+        await self.navigate(page, destination, wait_until='domcontentloaded', timeout=30000)
         await self.require_chatgpt_access(page)
         if page.url != destination:
             raise ActionNeeded('The browser did not reach the exact saved Sources destination.')
@@ -202,6 +241,7 @@ class Publisher:
                 break
             if attempt < 14:
                 await asyncio.sleep(1)
+        await self.require_chatgpt_access(page)
         raise ActionNeeded('The Sources list did not settle to the exact expected inventory.')
 
     async def source_action(self, page, name):
@@ -254,6 +294,7 @@ class Publisher:
                 raise ActionNeeded('The downloaded Source does not match the expected file.')
             yield path
         except (PlaywrightTimeout, TimeoutError) as exc:
+            await self.require_chatgpt_access(page)
             raise SourceReadbackTimeout(f'The exact Source download timed out while {step}.') from exc
         except OSError as exc:
             raise ActionNeeded(f'The exact Source download could not be verified while {step}.') from exc
@@ -309,7 +350,8 @@ class Publisher:
             await delete.click(timeout=10000)
             await action.wait_for(state='detached', timeout=15000)
         except PlaywrightTimeout as exc:
-            raise ActionNeeded('The removal outcome is uncertain. Reconcile Sources before retrying.') from exc
+            await self.require_chatgpt_access(page)
+            raise UncertainSourceOperation('The removal outcome is uncertain. Reconcile Sources before retrying.') from exc
         await self.confirm_source_inventory(project, set(before) - {name}, transient={name})
 
     async def upload_source(self, project, path, expected_hash, expected_size, limits):
@@ -321,8 +363,11 @@ class Publisher:
             raise ActionNeeded('The staged upload bytes do not match.')
         name = path.name
         destination = sources_url(project)
-        page = await self.open_sources(project)
-        before = await self.source_names(page, project)
+        try:
+            page = await self.open_sources(project)
+            before = await self.source_names(page, project)
+        except (ActionNeeded, SignInNeeded, PlaywrightError) as exc:
+            raise UploadNotSubmitted(str(exc)) from exc
         if name in before:
             raise ActionNeeded('This Source name already exists; reconcile before retrying.')
         plan_replacement([{'id': existing, 'name': existing} for existing in before], {},
@@ -354,10 +399,19 @@ class Publisher:
             await page.get_by_role('button', name='Actions for ' + name, exact=True).wait_for(
                 state='visible', timeout=45000
             )
-        except (ActionNeeded, PlaywrightTimeout) as exc:
+        except (ActionNeeded, PlaywrightError) as exc:
+            if isinstance(exc, PlaywrightTimeout):
+                try:
+                    await self.require_chatgpt_access(page)
+                except (SharedBrowserBlocker, SignInNeeded) as blocked:
+                    if submitted:
+                        raise
+                    raise UploadNotSubmitted(str(blocked)) from blocked
             if not submitted:
                 raise UploadNotSubmitted('The Source upload stopped before file submission.') from exc
-            raise ActionNeeded('The upload outcome is uncertain. Reconcile Sources before retrying.') from exc
+            if isinstance(exc, PlaywrightTimeout) or temporary_failure(exc):
+                raise UncertainSourceOperation('The upload outcome is uncertain. Reconcile Sources before retrying.') from exc
+            raise
         # An optimistic row can appear before the server finishes the upload.
         # Read back in the same tab before any navigation can interrupt it.
         try:

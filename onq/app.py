@@ -77,7 +77,8 @@ def publishing_state(c, jobs):
             'pilot_upload': pilot_upload_status(store) if project == PILOT_PROJECT else None,
             'verified_release': verified['release'] if verified else None,
             'last_verified': verified['updated'] if verified else None,
-            'staged_count': len(staged['files']) if staged else None}
+            'staged_count': len(staged['files']) if staged and isinstance(staged.get('files'), list) else None,
+            'pending_release': bool(local and (not staged or staged['status'] != 'verified'))}
 
 
 @app.get('/api/state')
@@ -85,12 +86,18 @@ def state():
     jobs = HarnessJobs(store).list()
     return {'courses':[{**c,'handoff':handoff.summary(c),'publishing':publishing_state(c,jobs)}
                        for c in store.courses()],'settings':{k:store.setting(k) for k in ('library','schedule','paused','startup_catchup','cloud_verified','max_pdf_mb','max_pdf_pages')},
-      'harness_jobs':jobs,
+      'harness_jobs':jobs,'resume_batch':service.resume_batch,
       'active':service.active,'busy':service.lock.locked() or bool(service.task and not service.task.done()),
       'runs':store.rows('SELECT * FROM runs ORDER BY started DESC LIMIT 40'),'categories':CATEGORIES,
       'totals':{'versions':store.rows('SELECT COUNT(*) AS n FROM versions')[0]['n'],
         'files':store.rows('SELECT COUNT(*) AS n FROM items WHERE current_hash IS NOT NULL')[0]['n']},
       'connections':{k:bool(v.pages) for k,v in service.browsers.contexts.items()}}
+
+@app.post('/api/chatgpt/resume-publishing')
+async def resume_publishing():
+    service.start_resume_publishing()
+    return {'queued': True}
+
 
 @app.post('/api/run')
 async def run(request:Request):
@@ -109,9 +116,10 @@ async def run(request:Request):
 def harness_jobs():return HarnessJobs(store).list()
 
 @app.post('/api/courses/{cid}/harness/queue')
-def queue_harness(cid):
+async def queue_harness(cid):
     idle()
-    job=HarnessJobs(store).enqueue(course(cid),'manual')
+    async with service.lock:
+        job = await asyncio.to_thread(HarnessJobs(store).enqueue, course(cid), 'manual')
     if not job:raise ActionNeeded('Set this course project destination and build bundles before queuing an agent job.')
     return job
 
@@ -230,7 +238,7 @@ async def inspect_connection(name):
 
 @app.patch('/api/courses/{cid}')
 async def edit_course(cid,request:Request):
-    idle(); c=course(cid); data=await request.json()
+    data=await request.json(); idle(); c=course(cid)
     for k in ('enabled','semester','name','project','org_id','schedule'):
         if k in data:
             if k=='project' and data[k]: project_url(data[k])
@@ -349,7 +357,7 @@ def export():
 
 @app.post('/api/import-settings')
 async def import_settings(request:Request):
-    idle(); data=await request.json()
+    data=await request.json(); idle()
     if data.get('format')!='onq-settings-v1': raise ValueError('Not an onQ Library settings export')
     settings=data.get('settings',{})
     validate_schedule(settings['schedule'])
@@ -369,7 +377,7 @@ async def import_settings(request:Request):
 
 @app.post('/api/courses/{cid}/import-folder')
 async def import_folder(cid,request:Request):
-    idle(); c=course(cid); data=await request.json()
+    data=await request.json(); idle(); c=course(cid)
     folder=Path(data['path']).expanduser().resolve()
     if not folder.is_dir() or folder==Path(folder.anchor): raise ValueError('Choose a specific source folder')
     if store.root.is_relative_to(folder) or folder.is_relative_to(store.root): raise ValueError('Choose a source outside the managed library')

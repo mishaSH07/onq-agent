@@ -1,10 +1,9 @@
 import asyncio
-import json
 from datetime import datetime,timezone
 from .store import now
-from .browser import Browsers,SignInNeeded,ActionNeeded
+from .browser import Browsers, SignInNeeded, ActionNeeded, SharedBrowserBlocker
 from .collector import Collector
-from .publisher import Publisher, project_url
+from .publisher import Publisher, project_url, retry_read
 from .scheduling import next_run
 from .bundles import build
 from .handoff import Handoff
@@ -15,6 +14,7 @@ class Service:
     def __init__(self,store):
         self.store=store; self.browsers=Browsers(store); self.collector=Collector(store,self.browsers)
         self.publisher=Publisher(store,self.browsers); self.lock=asyncio.Lock(); self.task=None; self.scheduler=None; self.active=None
+        self.resume_batch = None
 
     def publishing_verified(self, course):
         if not course.get('project'):
@@ -36,25 +36,124 @@ class Service:
         return (self.publishing_verified(course)
                 and course.get('auto_publish_project') == project_url(course['project']))
 
-    async def publish_job(self, course, harness, job):
+    async def publish_job(self, course, harness, job, *, resume=False):
         if not self.publishing_verified(course):
             raise ActionNeeded('Publishing is disabled until the project passes the app pilot.')
         if not job:
             raise ActionNeeded('Collect or import materials before publishing.')
         self.active = {'course': course['name'], 'stage': 'Checking project storage'}
-        limits = await self.publisher.source_limits(min(self.store.setting('max_pdf_mb'), 40) * 1024**2)
+        try:
+            limits = await retry_read(self.publisher.source_limits, min(self.store.setting('max_pdf_mb'), 40) * 1024**2)
+        except SignInNeeded:
+            raise
+        except ActionNeeded as exc:
+            # The exact storage view is a prerequisite shared by all projects.
+            raise SharedBrowserBlocker(str(exc)) from exc
         self.active = {'course': course['name'], 'stage': 'Replacing and verifying Sources'}
-        count = await harness.publish_release(job['id'], course, self.publisher, limits)
+        count = await harness.publish_release(job['id'], course, self.publisher, limits, resume=resume)
         self.store.update_course(course['id'], cloud_status='Verified')
         return count
 
+    def resume_candidates(self, jobs):
+        """Select exact current releases; keep older snapshots for diagnostics only."""
+        for course in self.store.courses():
+            if not course['enabled'] or not self.publishing_verified(course):
+                continue
+            release = self.store.latest(course['id'])
+            if not release:
+                continue
+            staged = [j for j in jobs if j['course'] == course['id']]
+            job = next((j for j in staged if j['project'] == project_url(course['project'])
+                        and j['release'] == release['id']), None)
+            yield course, job, bool(staged)
+
+    def start_resume_publishing(self):
+        self.check_idle()
+        if not any(not job or job['status'] != 'verified'
+                   for _, job, _ in self.resume_candidates(HarnessJobs(self.store).list())):
+            raise ActionNeeded('No eligible courses have a pending release.')
+        self.start(mode='resume-publishing')
+
+    def check_idle(self):
+        if self.task and not self.task.done():
+            raise ActionNeeded('A run is already in progress. Please wait for it to finish.')
+        if self.lock.locked():
+            raise ActionNeeded('The browser is busy; try again shortly.')
+
     def start(self,cids=None,mode='sync',trigger='manual'):
-        if self.task and not self.task.done(): raise ActionNeeded('A run is already in progress. Please wait for it to finish.')
-        if self.lock.locked(): raise ActionNeeded('The browser is busy; try again shortly.')
+        self.check_idle()
         self.task=asyncio.create_task(self.run(cids,mode,trigger))
+
+    async def run_resume_publishing(self):
+        harness = HarnessJobs(self.store)
+        candidates = list(self.resume_candidates(harness.list()))
+        results = [
+            {'course': c['id'], 'name': c['name'], **(
+                {'status': 'skipped', 'message': 'Current release was already verified.'}
+                if job and job['status'] == 'verified' else
+                {'status': 'pending', 'message': 'Waiting to publish.'}
+            )}
+            for c, job, _ in candidates
+        ]
+        self.resume_batch = {'running': True, 'blocker': None, 'results': results}
+        try:
+            for (course, job, has_staged), result in zip(candidates, results):
+                cid = course['id']
+                if result['status'] == 'skipped':
+                    continue
+                rid = self.store.start_run(cid, 'publish')
+                result.update(status='running', message='Checking the staged release.')
+                self.active = {'course': course['name'], 'stage': 'Checking the staged release'}
+                try:
+                    if not job:
+                        if has_staged:
+                            raise ActionNeeded('Stale staged release: no snapshot matches the current release and saved project. Stage the current release first.')
+                        raise ActionNeeded('Missing staged release. Stage the current release first.')
+                    saved = self.store.course(cid)
+                    if not saved or not saved['enabled'] or not self.publishing_verified(saved):
+                        raise ActionNeeded('Course selection or project approval changed. Review the saved course settings.')
+                    try:
+                        staged = await asyncio.to_thread(harness.validate, job['id'], saved)
+                        if staged.get('format') != 'compact-v1':
+                            raise ValueError('Expected a compact snapshot.')
+                    except FileNotFoundError as exc:
+                        raise ActionNeeded('Staged bundle files are missing. Stage the current release again.') from exc
+                    except (ValueError, OSError, KeyError, TypeError) as exc:
+                        raise ActionNeeded('Staged bundle is invalid or no longer current. Stage the current release again.') from exc
+                    count = await self.publish_job(saved, harness, staged, resume=True)
+                except asyncio.CancelledError:
+                    message = 'Worker stopped. Resume publishing again to review the unfinished release.'
+                    result.update(status='pending', message=message)
+                    self.store.finish_run(rid, 'interrupted', message)
+                    raise
+                except (SignInNeeded, SharedBrowserBlocker) as exc:
+                    message = str(exc)
+                    result.update(status='action-needed', message=message)
+                    self.resume_batch['blocker'] = message
+                    self.store.update_course(cid, cloud_status='Sign-in needed' if isinstance(exc, SignInNeeded) else 'Action needed')
+                    self.store.finish_run(rid, 'action-needed', message)
+                    break
+                except Exception as exc:
+                    message = str(exc)[:500] if isinstance(exc, ActionNeeded) else f'Publishing failed: {type(exc).__name__}. See Activity for details.'
+                    result.update(status='action-needed', message=message)
+                    self.store.update_course(cid, cloud_status='Action needed')
+                    self.store.finish_run(rid, 'action-needed', str(exc)[:500])
+                else:
+                    message = f'Verified the current release and {count} visible Sources.'
+                    result.update(status='verified', message=message)
+                    self.store.finish_run(rid, 'success', message)
+        finally:
+            for result in results:
+                if result['status'] == 'pending' and self.resume_batch['blocker']:
+                    result['message'] = 'Batch paused. Resolve the action above, then resume publishing.'
+            self.resume_batch['running'] = False
+            self.active = None
 
     async def run(self,cids,mode,trigger='manual'):
         async with self.lock:
+            if mode == 'resume-publishing':
+                await self.run_resume_publishing()
+                return
             courses=[c for c in self.store.courses() if (c['id'] in cids if cids is not None else c['enabled'])]
             if mode=='discover':
                 rid=self.store.start_run(None,'discover'); self.active={'stage':'Discovering courses'}
@@ -81,6 +180,10 @@ class Service:
                             raise ActionNeeded('Publishing is disabled until the project passes the app pilot.')
                         harness = HarnessJobs(self.store)
                         job = await asyncio.to_thread(harness.enqueue, c, trigger)
+                        if job and job['status'] == 'verified':
+                            self.store.update_course(c['id'], cloud_status='Verified')
+                            self.store.finish_run(rid, 'success', 'Current release was already verified.')
+                            continue
                         count = await self.publish_job(c, harness, job)
                         self.store.finish_run(rid,'success',f'Verified release in project with {count} visible Sources.')
                         continue

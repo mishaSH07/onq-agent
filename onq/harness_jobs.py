@@ -1,12 +1,18 @@
 """Durable desktop-publishing outbox. Queuing is never proof of a cloud upload."""
+import asyncio
 import json
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from .browser import ActionNeeded
+from .browser import ActionNeeded, SharedBrowserBlocker, SignInNeeded
 from .compact_sources import compact_sources
-from .publisher import UploadNotSubmitted, plan_replacement, project_url
+from . import publisher
+from .publisher import UncertainSourceOperation, UploadNotSubmitted, plan_replacement, project_url, retry_read
 from .store import digest,now
+
+class UnresolvedSourceOperation(ActionNeeded):
+    """The journaled effect is not yet visible in Sources."""
+
 
 class HarnessJobs:
     def __init__(self,store):self.store=store
@@ -29,6 +35,11 @@ class HarnessJobs:
             raise ValueError('Job destination or current release changed; queue a fresh job')
         folder=(self.store.root/job['path']).resolve()
         if not folder.is_relative_to(self.store.root):raise ValueError('Job is outside the library')
+        if not isinstance(job['files'], list) or not job['files']:
+            raise ValueError('Prepared job has no staged files')
+        names = [f['upload_name'] for f in job['files']]
+        if len(set(names)) != len(names):
+            raise ValueError('Prepared job has duplicate upload names')
         for f in job['files']:
             path = (folder / f['upload_name']).resolve()
             if (Path(f['upload_name']).name != f['upload_name'] or path.parent != folder
@@ -52,22 +63,10 @@ class HarnessJobs:
         project = job['project']
         key = (project, name)
         rows = self.store.rows('SELECT * FROM source_uploads WHERE project=? AND name=?', key)
-        names = await browser.inspect_sources(project)
+        names = await retry_read(browser.inspect_sources, project)
         reviewed = bool(rows and rows[0]['status'] == 'absent-reviewed')
         if rows and not reviewed:
-            prior = rows[0]
-            if (prior['course'], prior['hash'], prior['size']) != (course['id'], file['hash'], file['size']):
-                raise ActionNeeded('The Source upload record conflicts with the staged bytes.')
-            if name not in names:
-                raise ActionNeeded('The previous upload outcome is unresolved; review Sources before retrying.')
-            await browser.verify_source(project, name, file['hash'], file['size'])
-            if prior['status'] == 'pending':
-                self.store.execute(
-                    "UPDATE source_uploads SET status='reconciled',updated=? "
-                    "WHERE project=? AND name=? AND status='pending'", (now(), *key)
-                )
-                return 'reconciled'
-            return prior['status']
+            return await self.reconcile_upload(course, project, file, rows[0], names, browser)
         if name in names:
             raise ActionNeeded('This Source name already exists without an app upload record.')
         plan_replacement([{'id': existing, 'name': existing} for existing in names], {}, files, limits)
@@ -89,7 +88,7 @@ class HarnessJobs:
             raise ActionNeeded('Another attempt already recorded this upload; reconcile before retrying.')
         try:
             await browser.upload_source(project, self.store.root / backup, file['hash'], file['size'], limits)
-        except UploadNotSubmitted:
+        except UploadNotSubmitted as exc:
             if reviewed:
                 self.store.execute(
                     "UPDATE source_uploads SET status='absent-reviewed',updated=? "
@@ -98,6 +97,8 @@ class HarnessJobs:
             else:
                 self.store.execute("DELETE FROM source_uploads WHERE project=? AND name=? AND job=? AND status='pending'",
                                    (*key, jid))
+            if isinstance(exc.__cause__, (SharedBrowserBlocker, SignInNeeded)):
+                raise exc.__cause__
             raise
         with self.store.connect() as db:
             updated = db.execute(
@@ -107,6 +108,18 @@ class HarnessJobs:
         if not updated:
             raise ActionNeeded('The upload record changed during submission; review Sources.')
         return 'owned'
+
+    async def reconcile_upload(self, course, project, file, prior, names, browser):
+        name = file['upload_name']
+        if (prior['course'], prior['hash'], prior['size']) != (course['id'], file['hash'], file['size']):
+            raise ActionNeeded('The Source upload record conflicts with the staged bytes.')
+        if name not in names:
+            raise UnresolvedSourceOperation('The previous upload outcome is unresolved; review Sources before retrying.')
+        await retry_read(browser.verify_source, project, name, file['hash'], file['size'])
+        if prior['status'] == 'pending':
+            self.set_rollback_state((project, name, course['id']), 'pending', 'reconciled')
+            return 'reconciled'
+        return prior['status']
 
     async def remove_staged(self, jid, course, name, browser, limits, also_remove=()):
         """Journal removal only when an owned obsolete Source has recoverable bytes."""
@@ -123,7 +136,7 @@ class HarnessJobs:
         if prior is None:
             raise ActionNeeded('App ownership is absent or a previous removal needs reconciliation.')
         self.verified_backup(prior, name)
-        names = await browser.inspect_sources(project)
+        names = await retry_read(browser.inspect_sources, project)
         if name not in names:
             raise ActionNeeded('The owned Source was not found; reconcile before removal.')
         planned = {name, *also_remove}
@@ -216,19 +229,96 @@ class HarnessJobs:
         if not updated:
             raise ActionNeeded('The rollback record changed; review Sources before continuing.')
 
-    async def publish_release(self, jid, course, browser, limits):
+    async def reconcile_release(self, job, course, browser):
+        """Resolve a journaled write by readback only; absence never authorizes a reupload."""
+        project, jid = job['project'], job['id']
+        records = self.store.rows(
+            "SELECT u.*,r.replacement_job,r.baseline FROM source_uploads u LEFT JOIN source_removals r "
+            "ON u.project=r.project AND u.name=r.name "
+            "WHERE u.project=? AND u.status IN ('pending','removing','restoring')", (project,)
+        )
+        desired = {f['upload_name']: f for f in job['files']}
+        reconciled = set()
+        for row in records:
+            name, status = row['name'], row['status']
+            key = (project, name, course['id'])
+            if row['course'] != course['id']:
+                raise ActionNeeded('Review the unfinished Source operation for this project before publishing.')
+            if status == 'pending':
+                if row['job'] != jid or name not in desired:
+                    raise ActionNeeded('Review the unfinished Source upload for this project before publishing.')
+                names = await retry_read(browser.inspect_sources, project)
+                await self.reconcile_upload(course, project, desired[name], row, names, browser)
+                reconciled.add(name)
+                continue
+            if row['replacement_job'] != jid:
+                raise ActionNeeded('Review the unfinished Source removal or rollback before publishing.')
+            self.verified_backup(row, name)
+            baseline = set(json.loads(row['baseline']))
+            current = set(await retry_read(browser.inspect_sources, project))
+            if name not in baseline:
+                raise ActionNeeded('The removal journal is invalid; review Sources before publishing.')
+            if status == 'removing' and current == baseline - {name}:
+                self.set_rollback_state(key, 'removing', 'removed')
+            elif status == 'restoring' and current == baseline:
+                await retry_read(browser.verify_source, project, name, row['hash'], row['size'])
+                self.set_rollback_state(key, 'restoring', 'reconciled')
+            else:
+                # Neither a still-visible removal target nor an absent restore is
+                # proof that the original request failed. Leave the journal intact.
+                raise UnresolvedSourceOperation('The previous removal or rollback outcome is unresolved; review Sources before retrying.')
+            reconciled.add(name)
+        return reconciled
+
+    async def release_write(self, operation, args, job, course, browser):
+        # A chooser failure before submission clears the pending journal entry.
+        # Only a temporary cause permits another attempt; all other uncertain
+        # operations go through the exact inventory and byte checks above.
+        for delay in (*publisher.RETRY_DELAYS, None):
+            try:
+                return await operation(*args)
+            except UploadNotSubmitted as exc:
+                if delay is None or not publisher.temporary_failure(exc.__cause__):
+                    raise
+            except Exception as exc:
+                if not (isinstance(exc, UncertainSourceOperation) or publisher.temporary_failure(exc)):
+                    raise
+                # No journal entry means the write was never reached. Surface the
+                # failure rather than assuming success and advancing the plan.
+                name = args[2]
+                for read_delay in (*publisher.RETRY_DELAYS, None):
+                    try:
+                        if name not in await self.reconcile_release(job, course, browser):
+                            raise exc
+                        return
+                    except UnresolvedSourceOperation:
+                        if read_delay is None:
+                            raise
+                        await asyncio.sleep(read_delay)
+            await asyncio.sleep(delay)
+
+    async def publish_release(self, jid, course, browser, limits, *, resume=False):
         """Execute one planned release with the worker's browser lock held by the caller."""
         course = self.store.course(course['id'])
         if course is None:
             raise ActionNeeded('The course is no longer configured.')
         job = self.validate(jid, course)
         project = job['project']
+        if job.get('format') != 'compact-v1':
+            raise ActionNeeded('Replacement requires a compact snapshot.')
+        if resume:
+            await self.reconcile_release(job, course, browser)
         records = self.store.rows('SELECT * FROM source_uploads WHERE project=?', (project,))
         if any(row['status'] in ('pending', 'removing', 'restoring') for row in records):
             raise ActionNeeded('Reconcile the previous project operation before publishing.')
-        owned = {row['name']: row for row in records
-                 if row['course'] == course['id'] and row['status'] == 'owned'}
-        before = await browser.inspect_sources(project)
+        desired = {file['upload_name'] for file in job['files']}
+        # Byte-reconciled uploads may satisfy this exact release, but never
+        # grant permission to delete a Source during a later replacement.
+        owned = {row['name']: row for row in records if row['course'] == course['id']
+                 and (row['status'] == 'owned' or (
+                     resume and row['status'] == 'reconciled' and row['job'] == jid and row['name'] in desired
+                 ))}
+        before = await retry_read(browser.inspect_sources, project)
         plan = self.plan(jid, course, project, [{'id': name, 'name': name} for name in before],
                          owned, limits)
         removals = [source['name'] for source in plan['remove']]
@@ -237,33 +327,44 @@ class HarnessJobs:
             self.verified_backup(prior, name)
             if prior['size'] > limits['max_file_bytes']:
                 raise ActionNeeded('A rollback backup exceeds the confirmed file size limit.')
-            await browser.verify_source(project, name, prior['hash'], prior['size'])
+            await retry_read(browser.verify_source, project, name, prior['hash'], prior['size'])
         upload_bytes = sum(file['size'] for file in plan['upload'])
         rollback_bytes = sum(owned[name]['size'] for name in removals)
         if upload_bytes + rollback_bytes > limits['available_bytes']:
             raise ActionNeeded('Available storage cannot cover both replacement and rollback.')
         for file in job['files']:
             if file['upload_name'] in before:
-                await browser.verify_source(project, file['upload_name'], file['hash'], file['size'])
+                await retry_read(browser.verify_source, project, file['upload_name'], file['hash'], file['size'])
         removed = []
         try:
             for i, name in enumerate(removals):
-                await self.remove_staged(jid, course, name, browser, limits, removals[i+1:])
+                args = (jid, course, name, browser, limits, removals[i+1:])
+                if resume:
+                    await self.release_write(self.remove_staged, args, job, course, browser)
+                else:
+                    await self.remove_staged(*args)
                 removed.append(name)
             for file in plan['upload']:
-                await self.upload_staged(jid, course, file['upload_name'], browser, limits)
-        except ActionNeeded as exc:
+                args = (jid, course, file['upload_name'], browser, limits)
+                if resume:
+                    await self.release_write(self.upload_staged, args, job, course, browser)
+                else:
+                    await self.upload_staged(*args)
+        except (ActionNeeded, SignInNeeded) as exc:
             for name in reversed(removed):
                 try:
                     await self.restore_staged(jid, course, name, browser, limits)
+                except (SharedBrowserBlocker, SignInNeeded):
+                    raise
                 except ActionNeeded as recovery:
-                    raise ActionNeeded(f'{exc} Rollback needs review: {recovery}') from exc
+                    kind = type(exc) if isinstance(exc, (SharedBrowserBlocker, SignInNeeded)) else ActionNeeded
+                    raise kind(f'{exc} Rollback needs review: {recovery}') from exc
             raise
         expected = (set(before) - set(removals)) | {file['upload_name'] for file in job['files']}
-        if set(await browser.inspect_sources(project)) != expected:
+        if set(await retry_read(browser.inspect_sources, project)) != expected:
             raise ActionNeeded('The final project inventory does not match the release plan.')
         for file in job['files']:
-            await browser.verify_source(project, file['upload_name'], file['hash'], file['size'])
+            await retry_read(browser.verify_source, project, file['upload_name'], file['hash'], file['size'])
         current = self.store.course(course['id'])
         if current is None:
             raise ActionNeeded('The course changed before final verification.')

@@ -1,30 +1,139 @@
-const {app,BrowserWindow,dialog,shell}=require('electron');
-const {spawn}=require('node:child_process');const path=require('node:path');
-const {workerCommand,allowedNavigation}=require('./runtime.cjs');
+const { app, BrowserWindow, dialog, Menu, nativeImage, shell, Tray } = require('electron');
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const { workerCommand, allowedNavigation, newScheduledCompletion } = require('./runtime.cjs');
+
+const base = 'http://127.0.0.1:8765';
+const started = Date.now();
+const background = process.argv.includes('--background');
 let window;
-const base='http://127.0.0.1:8765';
-async function ready(){
- let response;
- try{response=await fetch(base+'/api/health',{signal:AbortSignal.timeout(1500)});}catch{return false;}
- const data=await response.json().catch(()=>({}));
- if(!response.ok||data.application!=='onq-library'||data.protocol!==2||data.version!==app.getVersion())throw Error('An older or incompatible worker is already running. Wait for its sync to finish, stop it with stop-worker.ps1, then reopen onQ Library. Your library is preserved.');
- return true;
+let tray;
+let timer;
+let quitting = false;
+let initialized = false;
+let openRequested = !background;
+let lastCompletion;
+let polling = false;
+
+async function workerReady() {
+  let response;
+  try {
+    response = await fetch(base + '/api/health', { signal: AbortSignal.timeout(1500) });
+  } catch {
+    return false;
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.application !== 'onq-library' || data.protocol !== 2 || data.version !== app.getVersion()) {
+    throw Error('An older or incompatible worker is already running. Wait for its sync to finish, stop it with stop-worker.ps1, then reopen onQ Library.');
+  }
+  return true;
 }
-async function launch(){
- if(!await ready()){
-  const c=workerCommand(app.isPackaged,process.resourcesPath,path.resolve(__dirname,'..'));
-  const child=spawn(c.file,c.args,{cwd:c.cwd,windowsHide:true,detached:true,stdio:'ignore'});
-  child.on('error',e=>dialog.showErrorBox('Cannot start onQ Library',e.message));child.unref();
- }
- for(let i=0;i<90;i++){if(await ready())break;if(i===89)throw Error('The local worker did not become ready. See %LOCALAPPDATA%\\onQ Library\\service.log.');await new Promise(r=>setTimeout(r,1000));}
- window=new BrowserWindow({width:1400,height:950,minWidth:850,minHeight:640,backgroundColor:'#ffffff',title:'onQ Library',autoHideMenuBar:true,webPreferences:{nodeIntegration:false,contextIsolation:true,sandbox:true}});
- window.webContents.setWindowOpenHandler(({url})=>{if(url.startsWith('https://'))shell.openExternal(url);return{action:'deny'};});
- window.webContents.on('will-navigate',(event,url)=>{if(!allowedNavigation(url))event.preventDefault();});
- await window.loadURL(base);window.on('closed',()=>{window=null;});
+
+async function ensureWorker() {
+  if (await workerReady()) return;
+  const command = workerCommand(app.isPackaged, process.resourcesPath, path.resolve(__dirname, '..'));
+  const child = spawn(command.file, command.args, {
+    cwd: command.cwd, windowsHide: true, detached: true, stdio: 'ignore'
+  });
+  let launchError;
+  child.on('error', error => { launchError = error; });
+  child.unref();
+  for (let attempt = 0; attempt < 90; attempt++) {
+    if (launchError) throw launchError;
+    if (await workerReady()) return;
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  throw Error('The local worker did not become ready. See %LOCALAPPDATA%\\onQ Library\\service.log.');
 }
-if(!app.requestSingleInstanceLock())app.quit();
-else{
- app.on('second-instance',()=>{if(window){if(window.isMinimized())window.restore();window.focus();}});
- app.whenReady().then(()=>launch()).catch(e=>{dialog.showErrorBox('onQ Library could not open',e.message);app.quit();});
- app.on('window-all-closed',()=>app.quit());
+
+function openDashboard(activity = false) {
+  if (!initialized) {
+    openRequested = true;
+    return;
+  }
+  const target = activity ? base + '/#activity' : base;
+  if (!window) {
+    window = new BrowserWindow({
+      width: 1400, height: 950, minWidth: 850, minHeight: 640,
+      backgroundColor: '#ffffff', title: 'onQ Library', autoHideMenuBar: true,
+      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true }
+    });
+    window.webContents.setWindowOpenHandler(({ url }) => {
+      if (url.startsWith('https://')) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    window.webContents.on('will-navigate', (event, url) => {
+      if (!allowedNavigation(url)) event.preventDefault();
+    });
+    window.on('close', event => {
+      if (!quitting) {
+        event.preventDefault();
+        window.hide();
+      }
+    });
+    window.on('closed', () => { window = null; });
+    window.loadURL(target).catch(reportDashboardError);
+  } else if (activity) {
+    window.loadURL(target).catch(reportDashboardError);
+  }
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+function reportDashboardError(error) {
+  if (!quitting && error.code !== 'ERR_ABORTED') {
+    dialog.showErrorBox('onQ Library could not open', error.message);
+  }
+}
+
+async function pollScheduledCompletion() {
+  if (polling || quitting) return;
+  polling = true;
+  try {
+    const response = await fetch(base + '/api/scheduled-completion', { signal: AbortSignal.timeout(3000) });
+    if (!response.ok || quitting) return;
+    const { completion } = await response.json();
+    if (!quitting && newScheduledCompletion(completion, lastCompletion, started)) {
+      lastCompletion = completion.id;
+      openDashboard(true);
+    }
+  } catch {
+    // An unavailable worker may be restarting. Check again on the next poll.
+  } finally {
+    polling = false;
+  }
+}
+
+async function launch() {
+  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'tray.png')));
+  tray.setToolTip('onQ Library');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open onQ Library', click: () => openDashboard() },
+    { type: 'separator' },
+    { label: 'Close tray app', click: () => app.quit() }
+  ]));
+  tray.on('double-click', () => openDashboard());
+  await ensureWorker();
+  initialized = true;
+  if (openRequested) openDashboard();
+  timer = setInterval(pollScheduledCompletion, 4000);
+  void pollScheduledCompletion();
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv) => {
+    if (!argv.includes('--background')) openDashboard();
+  });
+  app.on('before-quit', () => {
+    quitting = true;
+    clearInterval(timer);
+    if (tray) tray.destroy();
+  });
+  app.whenReady().then(launch).catch(error => {
+    reportDashboardError(error);
+    app.quit();
+  });
 }

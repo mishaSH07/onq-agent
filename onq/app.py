@@ -35,6 +35,11 @@ app=FastAPI(lifespan=lifespan,docs_url=None,redoc_url=None)
 @app.get('/api/health')
 def health(): return {'application':'onq-library','protocol':PROTOCOL_VERSION,'version':APP_VERSION}
 
+@app.get('/api/scheduled-completion')
+async def scheduled_completion():
+    return {'completion': service.scheduled_completion}
+
+
 @app.middleware('http')
 async def local_only(request:Request,call_next):
     host=request.headers.get('host','').split(':')[0]

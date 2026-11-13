@@ -3,11 +3,11 @@ $appRoot = $PSScriptRoot
 $shellObject = New-Object -ComObject WScript.Shell
 $startupPath = [Environment]::GetFolderPath('Startup')
 $shortcut = $shellObject.CreateShortcut((Join-Path $startupPath 'onQ Library Worker.lnk'))
-$shortcut.TargetPath = Join-Path $appRoot 'release\win-unpacked\resources\worker\onq-worker.exe'
-$shortcut.Arguments = ''
+$shortcut.TargetPath = Join-Path $appRoot 'release\win-unpacked\onQ Library.exe'
+$shortcut.Arguments = '--background'
 $shortcut.WorkingDirectory = $appRoot
 $shortcut.WindowStyle = 7
-$shortcut.Description = 'Private onQ Library worker. Starts at Windows sign-in.'
+$shortcut.Description = 'Starts onQ Library in the Windows system tray at sign-in.'
 $shortcut.Save()
 $desktopPath = [Environment]::GetFolderPath('Desktop')
 $dashboard = $shellObject.CreateShortcut((Join-Path $desktopPath 'onQ Library.lnk'))

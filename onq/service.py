@@ -1,4 +1,5 @@
 import asyncio
+from uuid import uuid4
 from datetime import datetime,timezone
 from .store import now
 from .browser import Browsers, SignInNeeded, ActionNeeded, SharedBrowserBlocker
@@ -15,6 +16,7 @@ class Service:
         self.store=store; self.browsers=Browsers(store); self.collector=Collector(store,self.browsers)
         self.publisher=Publisher(store,self.browsers); self.lock=asyncio.Lock(); self.task=None; self.scheduler=None; self.active=None
         self.resume_batch = None
+        self.scheduled_completion = None
 
     def publishing_verified(self, course):
         if not course.get('project'):
@@ -233,6 +235,11 @@ class Service:
                     schedule=current.get('schedule') or self.store.setting('schedule')
                     if mode=='sync' and not interrupted: self.store.update_course(c['id'],next_run=next_run(schedule))
                     self.active=None
+
+            if mode == 'sync' and trigger == 'schedule' and courses:
+                self.scheduled_completion = {
+                    'id': uuid4().hex, 'finished': now(), 'courses': len(courses),
+                }
 
     async def loop(self):
         for c in self.store.courses():

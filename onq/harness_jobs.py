@@ -8,7 +8,7 @@ from .browser import ActionNeeded, SharedBrowserBlocker, SignInNeeded
 from .compact_sources import compact_sources
 from . import publisher
 from .publisher import UncertainSourceOperation, UploadNotSubmitted, plan_replacement, project_url, retry_read
-from .store import digest,now
+from .store import digest, filename_stamp, now, safe
 
 class UnresolvedSourceOperation(ActionNeeded):
     """The journaled effect is not yet visible in Sources."""
@@ -374,7 +374,12 @@ class HarnessJobs:
             db.execute("UPDATE harness_jobs SET status='verified',updated=?,error='' WHERE id=?", (now(), jid))
         return len(expected)
 
-    def snapshot(self,c,release):
+    def snapshot(self, c, release, previous_files=()):
+        # Preserve existing names for identical bytes, including legacy names.
+        prior_names = {(f['name'], f['hash'], f['size']): f['upload_name']
+                       for f in previous_files if f.get('upload_name')}
+        stamp = filename_stamp(release['created'])
+        prefix = 'onqa-pilot' if c['id'].startswith('pilot') else f'onqa-{safe(c["name"])[:40]}'
         source_root=(self.store.root/release['path']).resolve()
         if not source_root.is_relative_to(self.store.root):raise ValueError('Bundle is outside the library')
         max_bytes = int(self.store.setting('max_pdf_mb')) * 1024 * 1024
@@ -388,7 +393,9 @@ class HarnessJobs:
             staging.mkdir()
             for name, data in sources:
                 sha = digest(data)
-                upload_name = f'onqa-{c["id"][:8]}-{sha[:12]}-{name}'
+                upload_name = prior_names.get((name, sha, len(data)), f'{prefix}-{stamp}-{name}')
+                if Path(upload_name).name != upload_name:
+                    raise ValueError('Invalid staged upload name')
                 (staging / upload_name).write_bytes(data)
                 prepared.append({'name': name, 'hash': sha, 'size': len(data), 'upload_name': upload_name})
             staging.rename(folder)
@@ -412,7 +419,8 @@ class HarnessJobs:
                     if job.get('format') != 'compact-v1':
                         raise ValueError('Prepare a compact snapshot of the existing release.')
                 except (ValueError,OSError):
-                    previous=json.loads(row['data']);payload=self.snapshot(c,release)
+                    previous = json.loads(row['data'])
+                    payload = self.snapshot(c, release, previous.get('files', ()))
                     payload['previous_paths']=previous.get('previous_paths',[])+[previous['path']]
                     db.execute("UPDATE harness_jobs SET data=?,status='waiting-configuration',updated=?,error=? WHERE id=?",
                       (json.dumps(payload),now(),'Prepared compact snapshot; no cloud upload attempted.',row['id']))
@@ -421,7 +429,24 @@ class HarnessJobs:
                     db.execute("UPDATE harness_jobs SET status='waiting-configuration',updated=? WHERE id=?",(now(),row['id']))
                     row=db.execute('SELECT * FROM harness_jobs WHERE id=?',(row['id'],)).fetchone()
                 return self.decode(dict(row))
-            jid=uuid.uuid4().hex;payload=self.snapshot(c,release)
+            prior_rows = db.execute(
+                "SELECT data FROM harness_jobs WHERE course=? AND project=? "
+                "ORDER BY (status='verified') ASC, updated ASC, created ASC",
+                (c['id'], project),
+            )
+            # A removed Source can return in a later release. Give it a new
+            # name so the removal journal cannot be mistaken for a pending upload.
+            removed = {row['name'] for row in db.execute(
+                "SELECT name FROM source_uploads WHERE project=? AND status='removed'", (project,)
+            )}
+            # Prefer the latest verified inventory when several jobs used the same bytes.
+            previous_files = []
+            for prior in prior_rows:
+                data = json.loads(prior['data'])
+                if data.get('format') == 'compact-v1':
+                    previous_files.extend(file for file in data['files'] if file['upload_name'] not in removed)
+            jid = uuid.uuid4().hex
+            payload = self.snapshot(c, release, previous_files)
             created=now()
             db.execute('INSERT INTO harness_jobs VALUES (?,?,?,?,?,?,?,?,?,?)',
               (jid,c['id'],project,release['id'],'waiting-configuration',trigger,created,created,json.dumps(payload),

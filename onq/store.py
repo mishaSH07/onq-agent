@@ -7,6 +7,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 CATEGORIES = ['lectures', 'assignments', 'practice-tests', 'solutions', 'course-info', 'code', 'media']
 SEEDS = [
@@ -18,6 +19,12 @@ SEEDS = [
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+def filename_stamp(created):
+    return datetime.fromisoformat(created).astimezone(
+        ZoneInfo('America/Toronto')
+    ).strftime('%Y-%m-%d_%H-%M-%S.%f%z')
+
 
 def safe(value):
     value = re.sub(r'[^\w .()-]', '_', str(value)).replace('..','_').strip(' .')[:100]
@@ -138,18 +145,32 @@ class Store:
         category=existing[0]['category'] if existing else (category or classify(title+' '+filename))
         suffix=Path(filename).suffix[:12]
         filename=safe(Path(filename).stem)[:85]+suffix
-        rel=Path('Originals') / safe(c['semester']) / (safe(c['name'])+'-'+c['id'][:6]) / iid / (sha[:16]+'-'+filename)
-        target=self.root/rel
-        if not target.exists():
-            target.parent.mkdir(parents=True,exist_ok=True)
-            tmp=target.with_name(target.name+'.partial')
-            tmp.write_bytes(data)
-            os.replace(tmp,target)
+        created = now()
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            prior = db.execute('SELECT path FROM versions WHERE item=? AND hash=?', (iid, sha)).fetchone()
+            if prior:
+                rel = Path(prior['path'])
+            else:
+                folder = Path('Originals') / safe(c['semester']) / (safe(c['name'])+'-'+c['id'][:6]) / iid
+                stamp = filename_stamp(created)
+                rel = folder / f'{stamp}-{filename}'
+                counter = 2
+                while (self.root / rel).exists() or db.execute(
+                    'SELECT 1 FROM versions WHERE path=?', (str(rel),)
+                ).fetchone():
+                    rel = folder / f'{stamp}-{counter}-{filename}'
+                    counter += 1
+            target = self.root / rel
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_name(target.name+'.partial')
+                tmp.write_bytes(data)
+                os.replace(tmp,target)
             db.execute('''INSERT INTO items VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
               title=excluded.title,url=excluded.url,status='available',note='',current_hash=excluded.current_hash,last_seen=excluded.last_seen''',
               (iid,c['id'],source_key,title,url,category,'available','',sha,now()))
-            db.execute('INSERT OR IGNORE INTO versions VALUES (?,?,?,?,?,?)',(uuid.uuid4().hex,iid,sha,str(rel),now(),len(data)))
+            db.execute('INSERT OR IGNORE INTO versions VALUES (?,?,?,?,?,?)',(uuid.uuid4().hex,iid,sha,str(rel),created,len(data)))
         return not existing or existing[0]['current_hash']!=sha
 
     def issue(self,c,key,title,url,status,note):

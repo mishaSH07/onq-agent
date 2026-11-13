@@ -1,77 +1,59 @@
-# onQ Library
+# onQ Agent
 
-A private Windows desktop application for course-material collection. Runs on one laptop or desktop at a time. Its local backend is internal to the desktop window.
+onQ Agent is a Windows automation app for Queen's onQ. It collects course materials, preserves file revisions, builds searchable PDF and Markdown bundles, and can publish verified bundles to the ChatGPT Projects you assign. The agent runs on your computer, and the dashboard shows what each run collected, published, or needs you to review.
 
-## Open and use
+## Get started
 
-Double-click **onQ Library** on the desktop, or open `release\win-unpacked\onQ Library.exe`. Keep the entire `win-unpacked` folder together when copying the portable app. Python and Node.js are bundled or unnecessary for running the packaged app. The worker also starts at Windows sign-in.
+Open **onQ Agent** from the desktop shortcut or run `release\win-unpacked\onQ Agent.exe`. Keep the entire `win-unpacked` folder together when moving the portable build.
 
-1. Connect onQ and complete sign-in/2FA in its dedicated Chrome window.
-2. Discover courses. Enable the courses you want; old enrollments are disabled by default.
-3. Confirm each course's saved ChatGPT project URL in course settings. ChatGPT uses your ordinary Chrome sign-in; the app does not automate it.
-4. **Sync now** collects files and builds bundles. Open **Ready for ChatGPT**, choose a course, then **Prepare changed files**. Open its upload folder and project. Upload those files yourself in Sources. Replace older app copies bearing the same filenames; preserve your other sources and instructions. Confirm only successful uploads in the app. Review the explicit obsolete-file checklist for bundles no longer current. If you confirm by mistake, use **Mark all current files pending again**.
-5. Use **Automations** for daily, weekly, interval, or manual schedules. Per-course schedules override the default. **Pause schedules** does not prevent manual runs.
+1. Connect onQ and complete sign-in and any two-factor authentication in the dedicated Chrome window.
+2. Discover courses and enable the ones you want the agent to track.
+3. Confirm the saved ChatGPT Project URL for each course in its settings. In **Ready for ChatGPT → ChatGPT Publishing**, open dedicated Chrome to sign in to ChatGPT, then close that sign-in window to release the profile.
+4. Use **Sync all courses** to collect immediately. For projects eligible for automatic publishing, turn on **Publish after sync**. Use **Check Sources** to confirm the agent can open the saved project.
+5. Review **Activity** for sync results and **Ready for ChatGPT** for the current local and verified project releases.
 
-The default is daily at 7 p.m. America/Toronto. After sleep or shutdown, one missed run catches up when the worker is available. It does not wake the computer or run while powered off. A single-worker lock prevents two instances on this computer.
+## Scheduled runs and the Windows tray
 
-## Storage and behavior
+By default, the agent checks enabled courses at **7 p.m. Toronto time**. Use **Automations** to adjust the schedule or pause it. Courses can have their own schedules. Manual sync remains available while schedules are paused.
 
-The default library is the Windows Documents folder under `onQ Library` (Documents may be redirected to OneDrive). The existing Desktop `queens` folder is never edited automatically.
+The agent starts in the Windows system tray at sign-in. Closing the dashboard hides it. Double-click the tray icon or choose **Open onQ Agent** from its menu to bring it back. The dashboard opens to **Activity** after a scheduled batch finishes, including when the run needs attention.
 
-- **Originals:** immutable content-addressed revisions, grouped by semester/course. The database records retrieval dates and source URLs.
-- **Project Bundles:** current PDF volumes, full-text/code Markdown, source inventory, and exact original-to-bundle page mappings.
-- **Bundle History:** legacy earlier releases. New releases use immutable subfolders under Project Bundles and are listed in the dashboard's release history. Failed builds leave the last successful release in place.
-- **Upload Queue:** immutable course-specific snapshots of changed bundles for manual upload. Repeated preparation reuses an intact matching snapshot.
-- **Converted:** derived Office PDFs, cached by original content hash. These are not source originals.
+While the batch runs, the worker opens or reuses dedicated Chrome windows and pages as needed. It opens onQ for collection and opens ChatGPT when there is a staged release to publish to an eligible project. Chrome uses the saved sessions. You may need to sign in or complete browser verification if a session expires. The computer must be awake and the worker running. After sleep or shutdown, the worker can catch up on a missed run when it becomes available.
 
-Metadata, run history, managed-upload ownership, and dedicated browser profiles live in `%LOCALAPPDATA%\onQ Library`. Session-cookie snapshots are encrypted using the Windows user's DPAPI key. No passwords or 2FA codes are stored by the application. Session expiry still requires you to reconnect; the app cannot bypass 2FA.
+## Publishing and recovery
 
-PDFs are merged without rewriting their page contents. Word and PowerPoint originals are retained and converted using installed Microsoft Office with macros disabled and read-only opening. Notebooks/code are never executed. Archive members are read into generated paths without extracting arbitrary ZIP filenames to disk. Media originals remain separate; streaming services are listed as external coverage gaps.
+- **Resume publishing** sends already staged, current releases for eligible courses. It processes one course at a time and skips verified releases. After reconnecting ChatGPT, click it to publish pending bundles without collecting again.
+- **Publish now** runs publishing for an individual eligible course. **Publish after sync** lets scheduled and manual syncs publish new releases automatically.
+- The agent verifies the project destination, file and storage limits, final Sources inventory, and downloaded file bytes. It only removes verified app-owned files and keeps rollback copies. If the result of an upload or removal is uncertain, it checks its journal and the project before proceeding.
+- The manual fallback is **Ready for ChatGPT → Manual upload**. Prepare the files, open the upload folder and project, and confirm the uploads you completed. Manual confirmations are shown separately from verified releases.
 
-The collector uses the authenticated browser session for documented Brightspace read endpoints. It follows course-content links and public instructor resources on research.cs.queensu.ca, including the notebook repository identified by an onQ-linked Binder URL. Other external services are indexed for review. Closed/unreleased or inaccessible materials are reported, not bypassed. No grades, submissions, or feedback collection is intentionally implemented.
+## Local files and privacy
 
-## Desktop harness development status (0.4.1)
+New originals use their Toronto collection time in the filename. New or changed ChatGPT bundle files use the local release time. When a file is unchanged, it keeps its existing name.
 
-The user has reactivated the full automatic desktop-publishing objective. Scheduled and manual syncs now stage persistent course/project/release jobs in **Harness Queue**; Ready for ChatGPT and Activity show their state. Queueing is **not uploading**. No executor/model connection is configured yet; jobs explicitly wait for configuration. Manual upload remains usable while that milestone is unfinished.
+The default archive is the Windows Documents folder under `onQ Library`. Existing installs keep their configured archive and their metadata, run history, and dedicated Chrome profiles in `%LOCALAPPDATA%\onQ Library`. The older folder name is retained for compatibility.
 
-Repeated runs reuse the same job and verify its prepared files. Damaged copies are repaired into a new folder while preserving the old path for diagnosis. Revised bundles/destinations supersede unstarted old jobs. Source originals are never edited. A desktop adapter still must pass a real marked upload/replacement test, verify remote file presence and preserve unrelated files before unattended publishing can be enabled. No API key is currently configured and no paid model calls have been made by this harness.
+- **Originals** stores immutable revisions, retrieval dates, and source URLs.
+- **Project Bundles** stores PDF and Markdown releases with a source inventory and page mappings.
+- **Harness Queue** stores staged publishing snapshots. **Upload Queue** stores copies prepared for manual upload.
+- **Converted** caches Office-derived PDFs. Word and PowerPoint conversion uses installed Office with macros disabled. Notebook and code content is exported as text.
 
-## ChatGPT handoff status
+The collector uses the authenticated onQ session for course-content reads. It reports unavailable materials and external resources in coverage notes. Dedicated Chrome session snapshots are encrypted for the Windows user using DPAPI. The local service binds to loopback and restricts mutations to the local dashboard.
 
-The approved workflow is automatic local collection plus **manual project uploads**. Automatic ChatGPT publishing/verification endpoints are disabled. Schedules collect and bundle only. No ChatGPT session or Google Drive authorization is needed by the app for this handoff.
+## Install, upgrade, or move
 
-Each upload snapshot belongs to one course, destination URL and bundle release. User confirmations record exactly the selected content hashes; newer bundles become pending again. Confirmations are labeled **Uploaded — confirmed by you**, never remotely verified. Pending obsolete files require your manual removal and separate confirmation; the app deletes no cloud sources. Project limits and successful ingestion must be checked in ChatGPT. Upload in smaller groups if necessary; do not remove unrelated project files.
+The portable build requires Windows x64 and installed Chrome. Office is needed for Word and PowerPoint conversion. To build and install from source, use `install.ps1` with Python 3.11+ and Node.js LTS installed. It builds the app and creates the desktop and Windows sign-in shortcuts. To upgrade an existing installation, wait for the worker to become idle, exit the dashboard or tray app, and run `stop-worker.ps1` before building or starting the new version.
 
-The previous automated browser publisher is retained as diagnostic code but is not called by normal sync. Google rejected automated login and later ChatGPT repeatedly challenged the browser. The private Drive pilot proved Drive writes/readback, but the user's project Sources interface offered only file uploads, so live Drive project synchronization was not established. See `DRIVE_PILOT.md`.
+For a new archive on another computer, export and import settings, then reconnect onQ and ChatGPT. To preserve versions and publication history, stop both workers, copy the archive structure and a consistent copy of `library.sqlite3`, then run `relocate.py` with the copied archive path before starting the destination worker. See the [handoff notes](HANDOFF.md) for the state layout. Reconnect in dedicated Chrome on the destination machine and run schedules on one machine at a time.
 
-## Install on another Windows PC
+## Development
 
-To run the portable package: Windows 10/11 x64, installed Chrome for onQ sign-in, and activated Microsoft Office for PPTX/DOCX conversion. Python and Node.js are needed only to build from source.
-
-Copy this application folder excluding `.venv`, `web/node_modules`, logs, and test artifacts. Run `install.ps1` in PowerShell. The installer rebuilds dependencies, creates the desktop shortcut, registers Windows sign-in startup, and opens the dashboard. No administrator access is required.
-
-For a fresh library, export settings from the old dashboard and import them on the new computer, then sign in again. Settings exports contain course mappings and schedules but no credentials.
-
-For a full transfer preserving versions and local upload confirmations:
-
-1. Pause schedules and stop the old worker with `stop-worker.ps1`.
-2. Copy the entire library folder to the new computer, preserving its structure.
-3. Copy only `library.sqlite3` from the old `%LOCALAPPDATA%\onQ Library` to that folder on the new computer, while both workers are stopped. Do **not** copy `profiles` or session snapshots.
-4. Before launching, run `.venv\Scripts\python.exe relocate.py "D:\your\onQ Library"` from the app folder. This validates that the copied originals exist before updating the path.
-5. Start the new worker, reconnect onQ, sign into ordinary Chrome for ChatGPT yourself, and check the saved project destinations. Disable/remove the old worker's startup shortcut so only the new computer runs schedules.
-
-Do not point the app at `.codex/.chatgpt-projects`, `sources`, or the original `queens` reference folder. Those are protected from use as managed-library destinations.
-
-## Development and verification
-
-Backend: FastAPI, Python, SQLite, Playwright, pypdf. Frontend: React, TypeScript, Vite. The HTTP listener binds only to `127.0.0.1`; mutating requests require the local dashboard header and matching browser origin. Archived HTML is served only as downloads.
+The worker uses Python, FastAPI, SQLite, Playwright, and pypdf. The dashboard uses React, TypeScript, Vite, and Electron.
 
 ```powershell
 .venv\Scripts\python.exe -m pytest -q
-cd web
-npm.cmd run build
+npm.cmd --prefix desktop test
+.\build-desktop.ps1
 ```
 
-Tests cover immutable revisions, duplicate names/content, repeat-run idempotency, volume splitting and page indexes, history preservation after corrupt input, notebook nonexecution, archive hash checking, missing-source retention, DST scheduling, nested content listings, and cloud verification gating. Live source coverage and cloud publishing still require authenticated acceptance checks; passing offline tests alone is not evidence of those checks.
-
-Logs: `%LOCALAPPDATA%\onQ Library\service.log`. Dashboard Activity shows recoverable per-stage failures. Source-control and distribution packages must exclude browser profiles and user archives.
+See [PROGRESS.md](PROGRESS.md) for the latest test and live publishing evidence. Worker logs are under `%LOCALAPPDATA%\onQ Library\service.log`.

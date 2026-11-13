@@ -18,5 +18,5 @@ Push-Location -LiteralPath "$appRoot\desktop"
 try { npm.cmd ci; if($LASTEXITCODE -ne 0){throw 'Desktop dependencies failed.'} } finally {Pop-Location}
 & "$appRoot\build-desktop.ps1"
 & "$appRoot\register-startup.ps1"
-Start-Process -FilePath "$appRoot\release\win-unpacked\onQ Library.exe" -WorkingDirectory $appRoot -WindowStyle Hidden
-Write-Output 'onQ Library is installed. Sign in using the dashboard connections.'
+Start-Process -FilePath "$appRoot\release\win-unpacked\onQ Agent.exe" -WorkingDirectory $appRoot -WindowStyle Hidden
+Write-Output 'onQ Agent is installed. Sign in using the dashboard connections.'

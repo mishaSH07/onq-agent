@@ -1,4 +1,4 @@
-# Codex working instructions for onQ Library
+# Codex working instructions for onQ Agent
 
 - Continue the existing Windows app from the current Git checkout. Read HANDOFF.md and the current checkpoint at the top of PROGRESS.md before changing code or operating the live worker.
 - Preserve Desktop `queens`, ChatGPT project mirrors and their `sources/` folders, and the managed Originals archive as read-only inputs. Preserve prior bundle releases, queue snapshots and SQLite state. Use temporary fixtures or separate verified copies for destructive, recovery and relocation tests. Never reseed the live library to fix an empty index.

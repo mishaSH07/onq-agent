@@ -1,20 +1,32 @@
 $ErrorActionPreference = 'Stop'
 $appRoot = $PSScriptRoot
 $shellObject = New-Object -ComObject WScript.Shell
-$startupPath = [Environment]::GetFolderPath('Startup')
-$shortcut = $shellObject.CreateShortcut((Join-Path $startupPath 'onQ Library Worker.lnk'))
-$shortcut.TargetPath = Join-Path $appRoot 'release\win-unpacked\onQ Library.exe'
-$shortcut.Arguments = '--background'
-$shortcut.WorkingDirectory = $appRoot
-$shortcut.WindowStyle = 7
-$shortcut.Description = 'Starts onQ Library in the Windows system tray at sign-in.'
-$shortcut.Save()
-$desktopPath = [Environment]::GetFolderPath('Desktop')
-$dashboard = $shellObject.CreateShortcut((Join-Path $desktopPath 'onQ Library.lnk'))
-$dashboard.TargetPath = Join-Path $appRoot 'release\win-unpacked\onQ Library.exe'
-$dashboard.Arguments = ''
-$dashboard.WorkingDirectory = $appRoot
-$dashboard.WindowStyle = 1
-$dashboard.Description = 'Open the onQ Library dashboard'
-$dashboard.Save()
-Write-Output 'Created sign-in startup and desktop dashboard shortcuts.'
+$agent = Join-Path $appRoot 'release\win-unpacked\onQ Agent.exe'
+if (-not (Test-Path -LiteralPath $agent -PathType Leaf)) {
+    throw "Build onQ Agent before registering its shortcuts: $agent"
+}
+
+function Register-AgentShortcut($folder, $legacyName, $launchArguments, $style, $description) {
+    $newPath = Join-Path $folder 'onQ Agent.lnk'
+    $oldPath = Join-Path $folder $legacyName
+    $link = $shellObject.CreateShortcut($newPath)
+    $link.TargetPath = $agent
+    $link.Arguments = $launchArguments
+    $link.WorkingDirectory = $appRoot
+    $link.WindowStyle = $style
+    $link.Description = $description
+    $link.Save()
+
+    if (Test-Path -LiteralPath $oldPath -PathType Leaf) {
+        $oldLink = $shellObject.CreateShortcut($oldPath)
+        $releaseRoot = (Join-Path $appRoot 'release') + '\'
+        if ($oldLink.TargetPath.StartsWith($releaseRoot, [StringComparison]::OrdinalIgnoreCase) -and
+            [IO.Path]::GetFileName($oldLink.TargetPath) -in @('onQ Library.exe', 'onq-worker.exe')) {
+            Remove-Item -LiteralPath $oldPath
+        }
+    }
+}
+
+Register-AgentShortcut ([Environment]::GetFolderPath('Startup')) 'onQ Library Worker.lnk' '--background' 7 'Starts onQ Agent in the Windows system tray at sign-in.'
+Register-AgentShortcut ([Environment]::GetFolderPath('Desktop')) 'onQ Library.lnk' '' 1 'Open the onQ Agent dashboard'
+Write-Output 'Created onQ Agent sign-in and desktop shortcuts.'

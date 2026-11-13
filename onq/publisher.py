@@ -249,6 +249,13 @@ class Publisher:
         buttons = page.get_by_role('button', name=label, exact=True)
         row = page.get_by_role('listitem').filter(has=buttons)
         action = row.get_by_role('button', name=label, exact=True)
+        if await action.count() == 0:
+            try:
+                # Sources controls can render before the file list hydrates.
+                await action.first.wait_for(state='visible', timeout=10000)
+            except PlaywrightTimeout as exc:
+                await self.require_chatgpt_access(page)
+                raise ActionNeeded('The exact Source row could not be identified.') from exc
         if await row.count() != 1 or await action.count() != 1:
             raise ActionNeeded('The exact Source row could not be identified.')
         return action

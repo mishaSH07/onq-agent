@@ -149,3 +149,37 @@ def test_compact_release_through_chrome(tmp_path, fail_before_submission):
                 await browser.close()
 
     asyncio.run(exercise())
+
+
+def test_source_readback_waits_for_rows_after_sources_control_is_ready():
+    try:
+        chrome_executable()
+    except ActionNeeded:
+        pytest.skip('Installed Google Chrome is required for this integration test.')
+    project = 'https://chatgpt.com/g/g-p-fixture/project'
+    fixture = SOURCES_HTML.replace('render();\n</script>', 'setTimeout(render, 700);\n</script>')
+
+    async def exercise():
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(channel='chrome', chromium_sandbox=True)
+            try:
+                context = await browser.new_context(accept_downloads=True, service_workers='block')
+                page = await context.new_page()
+
+                async def route_fixture(route):
+                    if route.request.url == sources_url(project):
+                        await route.fulfill(content_type='text/html', body=fixture)
+                    else:
+                        await route.abort()
+
+                await context.route('**/*', route_fixture)
+
+                async def dedicated(name):
+                    return SimpleNamespace(pages=[page])
+
+                publisher = Publisher(None, SimpleNamespace(context=dedicated))
+                await publisher.verify_source(project, 'unrelated.pdf', sha256(b'original').hexdigest(), 8)
+            finally:
+                await browser.close()
+
+    asyncio.run(exercise())

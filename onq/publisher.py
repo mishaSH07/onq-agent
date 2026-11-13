@@ -95,13 +95,30 @@ class SourceReadbackTimeout(ActionNeeded):
 
 
 class Publisher:
-    def __init__(self,store,browsers): self.store=store; self.browsers=browsers
+    def __init__(self,store,browsers):
+        self.store=store
+        self.browsers=browsers
+        self.storage_page=None
+
+    async def require_chatgpt_access(self, page):
+        if browser_verification_title(await page.title()):
+            raise ActionNeeded('Complete browser verification yourself in dedicated Chrome, then retry.')
+        if await page.get_by_role('button', name='Log in', exact=True).count():
+            raise SignInNeeded('Sign in to ChatGPT in the dedicated browser, then retry.')
 
     async def source_limits(self, max_file_bytes):
         ctx = await self.browsers.context('chatgpt')
-        page = await ctx.new_page()
+        page = self.storage_page
+        retrying = page is not None and not page.is_closed()
+        if not retrying:
+            page = await ctx.new_page()
+        keep_open = False
         try:
-            await page.goto(STORAGE_URL, wait_until='domcontentloaded', timeout=30000)
+            if retrying:
+                await self.require_chatgpt_access(page)
+            if not retrying or page.url != STORAGE_URL:
+                await page.goto(STORAGE_URL, wait_until='domcontentloaded', timeout=30000)
+            await self.require_chatgpt_access(page)
             indicator = page.get_by_role('progressbar', name=STORAGE_LABEL)
             await indicator.wait_for(state='visible', timeout=10000)
             if page.url != STORAGE_URL or await indicator.count() != 1:
@@ -114,9 +131,22 @@ class Publisher:
             return {'max_files': 4, 'max_file_bytes': max_file_bytes,
                     'available_bytes': storage_headroom(label)}
         except PlaywrightTimeout as exc:
+            try:
+                await self.require_chatgpt_access(page)
+            except (ActionNeeded, SignInNeeded):
+                keep_open = True
+                raise
             raise ActionNeeded('Account storage usage could not be confirmed in dedicated Chrome.') from exc
+        except (ActionNeeded, SignInNeeded):
+            try:
+                await self.require_chatgpt_access(page)
+            except (ActionNeeded, SignInNeeded):
+                keep_open = True
+            raise
         finally:
-            await page.close()
+            self.storage_page = page if keep_open else None
+            if not keep_open:
+                await page.close()
 
     async def open_sources(self, project):
         """Open the inline Sources view for inspection without changing any Sources."""
@@ -127,16 +157,14 @@ class Publisher:
             await page.goto(destination, wait_until='domcontentloaded', timeout=30000)
         except PlaywrightTimeout as exc:
             raise ActionNeeded('The ChatGPT project did not finish loading.') from exc
-        if await page.get_by_role('button', name='Log in', exact=True).count():
-            raise SignInNeeded('Sign in to ChatGPT in the dedicated browser, then retry.')
-        if browser_verification_title(await page.title()):
-            raise ActionNeeded('Complete browser verification yourself in dedicated Chrome, then retry.')
+        await self.require_chatgpt_access(page)
         if page.url != destination:
             raise ActionNeeded('The browser did not reach the exact saved Sources destination.')
         marker = page.get_by_role('button', name='Add sources', exact=True)
         try:
             await marker.wait_for(state='visible', timeout=10000)
         except PlaywrightTimeout as exc:
+            await self.require_chatgpt_access(page)
             raise ActionNeeded('The inline ChatGPT Sources view could not be confirmed.') from exc
         if page.url != destination or await marker.count() != 1:
             raise ActionNeeded('The exact Sources destination or its controls could not be confirmed.')

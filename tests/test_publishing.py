@@ -6,6 +6,30 @@ def test_recognizes_observed_browser_verification_without_claiming_project_acces
     assert not browser_verification_title('ChatGPT - CISC 204')
     assert not browser_verification_title('ChatGPT')
 
+
+def test_storage_probe_reports_browser_verification_after_waiting_for_storage():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    import pytest
+    from playwright.async_api import TimeoutError
+    from onq.browser import ActionNeeded
+    from onq.publisher import Publisher
+
+    page = Mock(goto=AsyncMock(), close=AsyncMock(),
+                title=AsyncMock(side_effect=['ChatGPT', 'Just a moment...']))
+    page.get_by_role.return_value = Mock(
+        count=AsyncMock(return_value=0), wait_for=AsyncMock(side_effect=TimeoutError('Storage missing'))
+    )
+    context = SimpleNamespace(new_page=AsyncMock(return_value=page))
+    publisher = Publisher(None, SimpleNamespace(context=AsyncMock(return_value=context)))
+
+    with pytest.raises(ActionNeeded, match='Complete browser verification'):
+        asyncio.run(publisher.source_limits(40 * 1024**2))
+    page.close.assert_not_awaited()
+
+
 def test_inline_sources_probe_opens_exact_project_without_clicking():
     import asyncio
     from types import SimpleNamespace

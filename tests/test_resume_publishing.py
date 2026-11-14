@@ -40,7 +40,9 @@ class FixtureSources:
         data = self.files[project][name]
         assert digest(data) == sha and len(data) == size
 
-    async def upload_source(self, project, path, sha, size, limits):
+    async def upload_source(self, project, path, sha, size, limits, *, expected_before=None):
+        if expected_before is not None:
+            assert set(self.files[project]) == expected_before
         self.writes.append(('upload', project, path.name))
         assert path.name not in self.files[project]
         if self.uncertain != 'absent':

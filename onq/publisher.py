@@ -545,7 +545,7 @@ class Publisher:
             folder=self.store.root/'_verification'/str(n)
             folder.mkdir(parents=True,exist_ok=True)
             p=folder/'sync-test.md'
-            p.write_text(f'# onQ Library verification\n\nDisposable sync test, generation {n}.\n',encoding='utf-8')
+            p.write_text(f'# OnQ Agent verification\n\nDisposable sync test, generation {n}.\n',encoding='utf-8')
             release={'id':'test-'+uuid.uuid4().hex,'path':str(folder.relative_to(self.store.root)),
               'manifest':json.dumps({'files':[{'name':p.name,'hash':digest(p.read_bytes()),'size':p.stat().st_size}]})}
             names=await self.publish(c,release,test=True)

@@ -11,7 +11,7 @@ async def main():
     browser=Browsers(Profiles())
     try:
         await browser.login('chatgpt')
-        print('Normal Chrome opened. Complete ChatGPT sign-in, close that dedicated window, then verify from onQ Library. This helper does not declare authentication successful.',flush=True)
+        print('Normal Chrome opened. Complete ChatGPT sign-in, close that dedicated window, then verify from OnQ Agent. This helper does not declare authentication successful.',flush=True)
     finally: await browser.close()
 
 if __name__=='__main__': asyncio.run(main())

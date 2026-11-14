@@ -81,7 +81,7 @@ class Browsers:
                 if os.name=='nt':
                     import win32crypt
                     saved=await ctx.storage_state()
-                    encrypted=win32crypt.CryptProtectData(json.dumps(saved).encode(),'onQ Library session',None,None,None,0)
+                    encrypted=win32crypt.CryptProtectData(json.dumps(saved).encode(),'OnQ Agent session',None,None,None,0)
                     (self.store.state/'profiles'/('chrome-'+service+'.session')).write_bytes(encrypted)
                 await ctx.close()
             except Exception: pass

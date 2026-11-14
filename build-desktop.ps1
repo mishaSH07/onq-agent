@@ -6,4 +6,4 @@ try { npm.cmd run build; if($LASTEXITCODE -ne 0){throw 'Frontend failed'} } fina
 if($LASTEXITCODE -ne 0){throw 'Worker packaging failed'}
 Push-Location desktop
 try { npm.cmd run test; if($LASTEXITCODE -ne 0){throw 'Desktop tests failed'}; npm.cmd run package; if($LASTEXITCODE -ne 0){throw 'Desktop packaging failed'} } finally {Pop-Location}
-Write-Output 'Portable executable: release\win-unpacked\onQ Agent.exe. Keep the entire win-unpacked folder together.'
+Write-Output 'Portable executable: release\win-unpacked\OnQ Agent.exe. Keep the entire win-unpacked folder together.'

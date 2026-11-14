@@ -24,7 +24,7 @@ async function workerReady() {
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data.application !== 'onq-library' || data.protocol !== 2 || data.version !== app.getVersion()) {
-    throw Error('An older or incompatible worker is already running. Wait for its sync to finish, stop it with stop-worker.ps1, then reopen onQ Agent.');
+    throw Error('An older or incompatible worker is already running. Wait for its sync to finish, stop it with stop-worker.ps1, then reopen OnQ Agent.');
   }
   return true;
 }
@@ -55,7 +55,7 @@ function openDashboard(activity = false) {
   if (!window) {
     window = new BrowserWindow({
       width: 1400, height: 950, minWidth: 850, minHeight: 640,
-      backgroundColor: '#ffffff', title: 'onQ Agent', autoHideMenuBar: true,
+      backgroundColor: '#ffffff', title: 'OnQ Agent', autoHideMenuBar: true,
       webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true }
     });
     window.webContents.setWindowOpenHandler(({ url }) => {
@@ -83,7 +83,7 @@ function openDashboard(activity = false) {
 
 function reportDashboardError(error) {
   if (!quitting && error.code !== 'ERR_ABORTED') {
-    dialog.showErrorBox('onQ Agent could not open', error.message);
+    dialog.showErrorBox('OnQ Agent could not open', error.message);
   }
 }
 
@@ -107,9 +107,9 @@ async function pollScheduledCompletion() {
 
 async function launch() {
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'tray.png')));
-  tray.setToolTip('onQ Agent');
+  tray.setToolTip('OnQ Agent');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open onQ Agent', click: () => openDashboard() },
+    { label: 'Open OnQ Agent', click: () => openDashboard() },
     { type: 'separator' },
     { label: 'Close tray app', click: () => app.quit() }
   ]));

@@ -1,10 +1,10 @@
-# onQ Agent
+# OnQ Agent
 
-onQ Agent is a Windows automation app for Queen's onQ. It collects course materials, preserves file revisions, builds searchable PDF and Markdown bundles, and can publish verified bundles to the ChatGPT Projects you assign. The agent runs on your computer, and the dashboard shows what each run collected, published, or needs you to review.
+OnQ Agent is a Windows automation app for Queen's onQ. It collects course materials, preserves file revisions, builds searchable PDF and Markdown bundles, and can publish verified bundles to the ChatGPT Projects you assign. The agent runs on your computer, and the dashboard shows what each run collected, published, or needs you to review.
 
 ## Get started
 
-Open **onQ Agent** from the desktop shortcut or run `release\win-unpacked\onQ Agent.exe`. Keep the entire `win-unpacked` folder together when moving the portable build.
+Open **OnQ Agent** from the desktop shortcut or run `release\win-unpacked\OnQ Agent.exe`. Keep the entire `win-unpacked` folder together when moving the portable build.
 
 1. Connect onQ and complete sign-in and any two-factor authentication in the dedicated Chrome window.
 2. Discover courses and enable the ones you want the agent to track.
@@ -16,7 +16,7 @@ Open **onQ Agent** from the desktop shortcut or run `release\win-unpacked\onQ Ag
 
 By default, the agent checks enabled courses at **7 p.m. Toronto time**. Use **Automations** to adjust the schedule or pause it. Courses can have their own schedules. Manual sync remains available while schedules are paused.
 
-The agent starts in the Windows system tray at sign-in. Closing the dashboard hides it. Double-click the tray icon or choose **Open onQ Agent** from its menu to bring it back. The dashboard opens to **Activity** after a scheduled batch finishes, including when the run needs attention.
+The agent starts in the Windows system tray at sign-in. Closing the dashboard hides it. Double-click the tray icon or choose **Open OnQ Agent** from its menu to bring it back. The dashboard opens to **Activity** after a scheduled batch finishes, including when the run needs attention.
 
 While the batch runs, the worker opens or reuses dedicated Chrome windows and pages as needed. It opens onQ for collection and opens ChatGPT when there is a staged release to publish to an eligible project. Chrome uses the saved sessions. You may need to sign in or complete browser verification if a session expires. The computer must be awake and the worker running. After sleep or shutdown, the worker can catch up on a missed run when it becomes available.
 
@@ -31,7 +31,7 @@ While the batch runs, the worker opens or reuses dedicated Chrome windows and pa
 
 New originals use their Toronto collection time in the filename. New or changed ChatGPT bundle files use the local release time. When a file is unchanged, it keeps its existing name.
 
-The default archive is the Windows Documents folder under `onQ Library`. Existing installs keep their configured archive and their metadata, run history, and dedicated Chrome profiles in `%LOCALAPPDATA%\onQ Library`. The older folder name is retained for compatibility.
+The default archive is the Windows Documents folder under `onQ Library`. Existing installs keep their configured archive and their metadata, run history, and dedicated Chrome profiles in `%LOCALAPPDATA%\onQ Library`. The older folder name is retained for compatibility. The package and dashboard use the OnQ Agent name.
 
 - **Originals** stores immutable revisions, retrieval dates, and source URLs.
 - **Project Bundles** stores PDF and Markdown releases with a source inventory and page mappings.

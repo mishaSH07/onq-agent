@@ -363,7 +363,7 @@ def export():
 @app.post('/api/import-settings')
 async def import_settings(request:Request):
     data=await request.json(); idle()
-    if data.get('format')!='onq-settings-v1': raise ValueError('Not an onQ Agent settings export')
+    if data.get('format')!='onq-settings-v1': raise ValueError('Not an OnQ Agent settings export')
     settings=data.get('settings',{})
     validate_schedule(settings['schedule'])
     clean=[]

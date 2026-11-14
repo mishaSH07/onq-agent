@@ -22,6 +22,10 @@ class Service:
         if not course.get('project'):
             return False
         project = project_url(course['project'])
+        if course.get('verified_publish_project') == project:
+            return True
+        if course.get('project_requires_verification'):
+            return False
         approvals = self.store.setting('publishing_verified_projects') or {}
         if isinstance(approvals, dict) and approvals.get(course['id']) == project:
             return True
@@ -55,6 +59,48 @@ class Service:
         count = await harness.publish_release(job['id'], course, self.publisher, limits, resume=resume)
         self.store.update_course(course['id'], cloud_status='Verified')
         return count
+
+    def start_verify_and_publish(self, course, project, jid):
+        self.check_idle()
+        if not course.get('project') or project != project_url(course['project']):
+            raise ActionNeeded('The saved destination changed. Review it and confirm again.')
+        if self.publishing_verified(course):
+            raise ActionNeeded('This course and project are already verified. Use Publish now for a new release.')
+        harness = HarnessJobs(self.store)
+        try:
+            job = harness.get(jid)
+        except ValueError:
+            job = None
+        latest = self.store.latest(course['id'])
+        if (not job or not latest or job['course'] != course['id'] or job['project'] != project
+                or job['release'] != latest['id'] or job.get('format') != 'compact-v1'):
+            raise ActionNeeded('Sync the course, or use Queue desktop agent to stage its current bundle, then confirm again.')
+        self.task = asyncio.create_task(self.run_verify_and_publish(course, harness, jid))
+
+    async def run_verify_and_publish(self, course, harness, jid):
+        async with self.lock:
+            cid = course['id']
+            rid = self.store.start_run(cid, 'verify-and-publish')
+            self.active = {'course': course['name'], 'stage': 'Verifying and publishing the staged bundle'}
+            try:
+                try:
+                    await asyncio.to_thread(harness.validate, jid, course)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise ActionNeeded('The staged bundle could not be verified. Use Queue desktop agent to prepare it again.') from exc
+                count = await harness.publish_release(jid, course, self.publisher, first=True)
+            except asyncio.CancelledError:
+                self.store.finish_run(rid, 'interrupted', 'Worker stopped. Retry Verify and publish to check the upload journal.')
+                raise
+            except (ActionNeeded, SignInNeeded) as exc:
+                self.store.update_course(cid, cloud_status='Sign-in needed' if isinstance(exc, SignInNeeded) else 'Action needed')
+                self.store.finish_run(rid, 'action-needed', str(exc)[:500])
+            except Exception as exc:
+                self.store.update_course(cid, cloud_status='Error')
+                self.store.finish_run(rid, 'error', f'{type(exc).__name__}: {str(exc)[:500]}')
+            else:
+                self.store.finish_run(rid, 'success', f'Verified the project and all {count} Sources. Publish after sync is available.')
+            finally:
+                self.active = None
 
     def resume_candidates(self, jobs):
         """Select exact current releases; keep older snapshots for diagnostics only."""

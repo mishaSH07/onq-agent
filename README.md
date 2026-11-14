@@ -7,10 +7,11 @@ OnQ Agent is a Windows automation app for Queen's onQ. It collects course materi
 Open **OnQ Agent** from the desktop shortcut or run `release\win-unpacked\OnQ Agent.exe`. Keep the entire `win-unpacked` folder together when moving the portable build.
 
 1. Connect onQ and complete sign-in and any two-factor authentication in the dedicated Chrome window.
-2. Discover courses and enable the ones you want the agent to track.
+2. Discover courses and select **Collect this course** for the ones you want the agent to track. **File Library** shows those courses. Deselecting a course keeps its archived materials on disk.
 3. Confirm the saved ChatGPT Project URL for each course in its settings. In **Ready for ChatGPT → ChatGPT Publishing**, open dedicated Chrome to sign in to ChatGPT, then close that sign-in window to release the profile.
-4. Use **Sync all courses** to collect immediately. For projects eligible for automatic publishing, turn on **Publish after sync**. Use **Check Sources** to confirm the agent can open the saved project.
-5. Review **Activity** for sync results and **Ready for ChatGPT** for the current local and verified project releases.
+4. Use **Sync all courses** or **Sync now** on a course to collect materials and stage its bundle. If the bundle already exists, use **Queue desktop agent** to stage it for the saved project.
+5. For a new project, choose **Verify and publish** in **ChatGPT Publishing**. Review the course and exact URL, then confirm. The agent checks that Sources is empty and the staged bundle fits, uploads the course files, and verifies the exact inventory and each downloaded file. After verification, you can choose **Publish after sync**.
+6. Review **Activity** for sync results and **Ready for ChatGPT** for the current local and verified project releases.
 
 ## Scheduled runs and the Windows tray
 
@@ -22,6 +23,8 @@ While the batch runs, the worker opens or reuses dedicated Chrome windows and pa
 
 ## Publishing and recovery
 
+- If Sources already contains files, use **Manual upload** for that project or save an empty project link and stage the bundle again. Changing the saved destination resets verification and the automatic publishing setting.
+- After an interruption, retry **Verify and publish** for the same staged bundle. The agent checks its upload journal and downloads files left by that attempt before it continues. If a previous upload cannot be confirmed, check Sources and follow the action shown in the dashboard.
 - **Resume publishing** sends already staged, current releases for eligible courses. It processes one course at a time and skips verified releases. After reconnecting ChatGPT, click it to publish pending bundles without collecting again.
 - **Publish now** runs publishing for an individual eligible course. **Publish after sync** lets scheduled and manual syncs publish new releases automatically.
 - The agent verifies the project destination, file and storage limits, final Sources inventory, and downloaded file bytes. It only removes verified app-owned files and keeps rollback copies. If the result of an upload or removal is uncertain, it checks its journal and the project before proceeding.

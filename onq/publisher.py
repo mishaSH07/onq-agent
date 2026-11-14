@@ -214,11 +214,22 @@ class Publisher:
         page = await self.open_sources(project)
         return await self.source_names(page, project)
 
-    async def source_names(self, page, project):
+    async def inspect_initial_sources(self, project):
+        """Allow the Sources list time to hydrate before relying on an empty inventory."""
+        page = await self.open_sources(project)
+        for _ in range(10):
+            names = await self.source_names(page, project)
+            if names:
+                return names
+            await asyncio.sleep(0.5)
+        return await self.source_names(page, project)
+
+    async def source_names(self, page, project, *, include_hidden=False):
         prefix = 'Actions for '
-        controls = page.get_by_role('button', name=re.compile(r'^Actions for .+'))
-        rows = page.get_by_role('listitem').filter(has=controls)
-        labels = await rows.get_by_role('button', name=re.compile(r'^Actions for .+')).evaluate_all(
+        options = {'name': re.compile(r'^Actions for .+'), 'include_hidden': include_hidden}
+        controls = page.get_by_role('button', **options)
+        rows = page.get_by_role('listitem', include_hidden=include_hidden).filter(has=controls)
+        labels = await rows.get_by_role('button', **options).evaluate_all(
             "(buttons) => buttons.map(button => button.getAttribute('aria-label'))"
         )
         if page.url != sources_url(project):
@@ -361,7 +372,7 @@ class Publisher:
             raise UncertainSourceOperation('The removal outcome is uncertain. Reconcile Sources before retrying.') from exc
         await self.confirm_source_inventory(project, set(before) - {name}, transient={name})
 
-    async def upload_source(self, project, path, expected_hash, expected_size, limits):
+    async def upload_source(self, project, path, expected_hash, expected_size, limits, *, expected_before=None):
         """Submit one absent file and verify its bytes after reopening Sources."""
         if type(expected_size) is not int or expected_size <= 0 or path.stat().st_size != expected_size:
             raise ActionNeeded('The staged upload size does not match.')
@@ -375,6 +386,8 @@ class Publisher:
             before = await self.source_names(page, project)
         except (ActionNeeded, SignInNeeded, PlaywrightError) as exc:
             raise UploadNotSubmitted(str(exc)) from exc
+        if expected_before is not None and set(before) != expected_before:
+            raise UploadNotSubmitted('The Sources inventory changed before upload. Review the project and retry.')
         if name in before:
             raise ActionNeeded('This Source name already exists; reconcile before retrying.')
         plan_replacement([{'id': existing, 'name': existing} for existing in before], {},
@@ -396,6 +409,8 @@ class Publisher:
             chooser = await event.value
             if page.url != destination:
                 raise ActionNeeded('The exact Sources destination changed before upload.')
+            if expected_before is not None and set(await self.source_names(page, project, include_hidden=True)) != expected_before:
+                raise UploadNotSubmitted('The Sources inventory changed before upload. Review the project and retry.')
             submitted = True
             # Large rollback files use the local file chooser path to avoid
             # the browser driver's in-memory upload limit.
@@ -406,6 +421,8 @@ class Publisher:
             await page.get_by_role('button', name='Actions for ' + name, exact=True).wait_for(
                 state='visible', timeout=45000
             )
+        except UploadNotSubmitted:
+            raise
         except (ActionNeeded, PlaywrightError) as exc:
             if isinstance(exc, PlaywrightTimeout):
                 try:

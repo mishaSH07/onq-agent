@@ -10,6 +10,12 @@ from . import publisher
 from .publisher import UncertainSourceOperation, UploadNotSubmitted, plan_replacement, project_url, retry_read
 from .store import digest, filename_stamp, now, safe
 
+INITIAL_SOURCES_CHANGED = (
+    'The saved project already contains Sources outside this verification attempt. '
+    'Use Ready for ChatGPT → Manual upload, or save an empty project link and stage the bundle again.'
+)
+
+
 class UnresolvedSourceOperation(ActionNeeded):
     """The journaled effect is not yet visible in Sources."""
 
@@ -53,7 +59,7 @@ class HarnessJobs:
             raise ValueError('Replacement requires the exact saved project and a compact snapshot.')
         return plan_replacement(remote, owned, job['files'], limits)
 
-    async def upload_staged(self, jid, course, name, browser, limits):
+    async def upload_staged(self, jid, course, name, browser, limits, expected_before=None):
         """Journal one upload; only a fully observed submission can establish ownership."""
         job = self.validate(jid, course)
         files = [file for file in job['files'] if file['upload_name'] == name]
@@ -64,6 +70,8 @@ class HarnessJobs:
         key = (project, name)
         rows = self.store.rows('SELECT * FROM source_uploads WHERE project=? AND name=?', key)
         names = await retry_read(browser.inspect_sources, project)
+        if expected_before is not None and set(names) != expected_before:
+            raise ActionNeeded(INITIAL_SOURCES_CHANGED)
         reviewed = bool(rows and rows[0]['status'] == 'absent-reviewed')
         if rows and not reviewed:
             return await self.reconcile_upload(course, project, file, rows[0], names, browser)
@@ -87,7 +95,8 @@ class HarnessJobs:
         if not inserted:
             raise ActionNeeded('Another attempt already recorded this upload; reconcile before retrying.')
         try:
-            await browser.upload_source(project, self.store.root / backup, file['hash'], file['size'], limits)
+            options = {} if expected_before is None else {'expected_before': expected_before}
+            await browser.upload_source(project, self.store.root / backup, file['hash'], file['size'], limits, **options)
         except UploadNotSubmitted as exc:
             if reviewed:
                 self.store.execute(
@@ -297,7 +306,7 @@ class HarnessJobs:
                         await asyncio.sleep(read_delay)
             await asyncio.sleep(delay)
 
-    async def publish_release(self, jid, course, browser, limits, *, resume=False):
+    async def publish_release(self, jid, course, browser, limits=None, *, resume=False, first=False):
         """Execute one planned release with the worker's browser lock held by the caller."""
         course = self.store.course(course['id'])
         if course is None:
@@ -306,19 +315,38 @@ class HarnessJobs:
         project = job['project']
         if job.get('format') != 'compact-v1':
             raise ActionNeeded('Replacement requires a compact snapshot.')
-        if resume:
-            await self.reconcile_release(job, course, browser)
+        recovering_first = first and job.get('initial_publication')
+        if resume or recovering_first:
+            try:
+                await self.reconcile_release(job, course, browser)
+            except ActionNeeded as exc:
+                if not first or isinstance(exc, SharedBrowserBlocker):
+                    raise
+                raise ActionNeeded(f'{exc} Retry Verify and publish when the upload is visible, or use Manual upload.') from exc
         records = self.store.rows('SELECT * FROM source_uploads WHERE project=?', (project,))
         if any(row['status'] in ('pending', 'removing', 'restoring') for row in records):
+            if first:
+                raise ActionNeeded(INITIAL_SOURCES_CHANGED)
             raise ActionNeeded('Reconcile the previous project operation before publishing.')
         desired = {file['upload_name'] for file in job['files']}
         # Byte-reconciled uploads may satisfy this exact release, but never
         # grant permission to delete a Source during a later replacement.
         owned = {row['name']: row for row in records if row['course'] == course['id']
                  and (row['status'] == 'owned' or (
-                     resume and row['status'] == 'reconciled' and row['job'] == jid and row['name'] in desired
+                     (resume or recovering_first) and row['status'] == 'reconciled' and row['job'] == jid and row['name'] in desired
                  ))}
-        before = await retry_read(browser.inspect_sources, project)
+        inspect = browser.inspect_sources
+        if first:
+            # Recovery may read files journaled by this exact job. First publication
+            # never adopts unrelated files or runs the replacement/removal path.
+            owned = {name: record for name, record in owned.items()
+                     if recovering_first and record['job'] == jid and name in desired}
+            inspect = browser.inspect_initial_sources
+        before = await retry_read(inspect, project)
+        if first and (set(before) != owned.keys() or len(before) != len(owned)):
+            raise ActionNeeded(INITIAL_SOURCES_CHANGED)
+        if first:
+            limits = await retry_read(browser.source_limits, min(self.store.setting('max_pdf_mb'), 40) * 1024**2)
         plan = self.plan(jid, course, project, [{'id': name, 'name': name} for name in before],
                          owned, limits)
         removals = [source['name'] for source in plan['remove']]
@@ -335,6 +363,8 @@ class HarnessJobs:
         for file in job['files']:
             if file['upload_name'] in before:
                 await retry_read(browser.verify_source, project, file['upload_name'], file['hash'], file['size'])
+        if first and not recovering_first:
+            self.store.execute("UPDATE harness_jobs SET data=json_set(data,'$.initial_publication',1) WHERE id=?", (jid,))
         removed = []
         try:
             for i, name in enumerate(removals):
@@ -344,12 +374,16 @@ class HarnessJobs:
                 else:
                     await self.remove_staged(*args)
                 removed.append(name)
+            expected_before = set(before)
             for file in plan['upload']:
                 args = (jid, course, file['upload_name'], browser, limits)
-                if resume:
+                if first:
+                    args += (expected_before.copy(),)
+                if resume or first:
                     await self.release_write(self.upload_staged, args, job, course, browser)
                 else:
                     await self.upload_staged(*args)
+                expected_before.add(file['upload_name'])
         except (ActionNeeded, SignInNeeded) as exc:
             for name in reversed(removed):
                 try:
@@ -365,6 +399,8 @@ class HarnessJobs:
             raise ActionNeeded('The final project inventory does not match the release plan.')
         for file in job['files']:
             await retry_read(browser.verify_source, project, file['upload_name'], file['hash'], file['size'])
+        if first and set(await retry_read(browser.inspect_sources, project)) != expected:
+            raise ActionNeeded('The final project inventory changed during byte verification.')
         current = self.store.course(course['id'])
         if current is None:
             raise ActionNeeded('The course changed before final verification.')
@@ -372,6 +408,11 @@ class HarnessJobs:
         with self.store.connect() as db:
             db.execute("UPDATE releases SET cloud_status='verified' WHERE id=?", (job['release'],))
             db.execute("UPDATE harness_jobs SET status='verified',updated=?,error='' WHERE id=?", (now(), jid))
+            if first:
+                db.execute("UPDATE harness_jobs SET data=json_remove(data,'$.initial_publication') WHERE id=?", (jid,))
+                current.update(verified_publish_project=project, auto_publish_project=None, cloud_status='Verified')
+                current.pop('project_requires_verification', None)
+                db.execute('UPDATE courses SET data=? WHERE id=?', (json.dumps(current), current['id']))
         return len(expected)
 
     def snapshot(self, c, release, previous_files=()):
@@ -421,6 +462,8 @@ class HarnessJobs:
                 except (ValueError,OSError):
                     previous = json.loads(row['data'])
                     payload = self.snapshot(c, release, previous.get('files', ()))
+                    if previous.get('initial_publication'):
+                        payload['initial_publication'] = 1
                     payload['previous_paths']=previous.get('previous_paths',[])+[previous['path']]
                     db.execute("UPDATE harness_jobs SET data=?,status='waiting-configuration',updated=?,error=? WHERE id=?",
                       (json.dumps(payload),now(),'Prepared compact snapshot; no cloud upload attempted.',row['id']))

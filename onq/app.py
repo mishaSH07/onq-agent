@@ -74,11 +74,13 @@ def publishing_state(c, jobs):
     release = store.latest(c['id'])
     local = release['id'] if release else None
     matching = [job for job in jobs if job['course'] == c['id'] and job['project'] == project]
-    verified = max((job for job in matching if job['status'] == 'verified'),
+    eligible = service.publishing_verified(c)
+    verified = max((job for job in matching if eligible and job['status'] == 'verified'),
                    key=lambda job: job['updated'], default=None)
-    staged = next((job for job in matching if job['release'] == local), None)
-    return {'eligible': service.publishing_verified(c), 'automatic': service.automatic_publishing(c),
+    staged = next((job for job in matching if job['release'] == local and job.get('format') == 'compact-v1'), None)
+    return {'eligible': eligible, 'automatic': service.automatic_publishing(c),
             'pilot_available': project == PILOT_PROJECT, 'local_release': local,
+            'destination': project, 'staged_job': staged['id'] if staged else None,
             'pilot_upload': pilot_upload_status(store) if project == PILOT_PROJECT else None,
             'verified_release': verified['release'] if verified else None,
             'last_verified': verified['updated'] if verified else None,
@@ -128,6 +130,15 @@ async def queue_harness(cid):
     if not job:raise ActionNeeded('Set this course project destination and build bundles before queuing an agent job.')
     return job
 
+@app.post('/api/courses/{cid}/chatgpt/verify-and-publish')
+async def verify_and_publish(cid, request: Request):
+    data = await request.json()
+    if not isinstance(data, dict) or any(not isinstance(data.get(key), str) for key in ('project', 'job')):
+        raise ValueError('Confirm the exact project destination and staged bundle.')
+    service.start_verify_and_publish(course(cid), data['project'], data['job'])
+    return {'queued': True}
+
+
 @app.patch('/api/courses/{cid}/chatgpt/automatic')
 async def set_automatic_chatgpt(cid, request: Request):
     data = await request.json()
@@ -137,7 +148,7 @@ async def set_automatic_chatgpt(cid, request: Request):
     if type(enabled) is not bool:
         raise ValueError('Choose whether to enable automatic publishing.')
     if enabled and not service.publishing_verified(c):
-        raise ActionNeeded('Automatic publishing requires a verified app pilot for this exact project.')
+        raise ActionNeeded('Use Verify and publish for this exact project before enabling automatic publishing.')
     store.update_course(cid, auto_publish_project=project_url(c['project']) if enabled else None)
     return {'enabled': enabled}
 
@@ -241,9 +252,18 @@ async def inspect_connection(name):
         testid:e.getAttribute('data-testid')}))'''),
       'main_text':[text[:6000] for text in await page.locator('main').all_text_contents()]}
 
+def reset_project_verification(course, previous_project):
+    old = project_url(previous_project) if previous_project else None
+    new = project_url(course['project']) if course['project'] else None
+    if old != new:
+        course.pop('verified_publish_project', None)
+        course.update(project_requires_verification=True, auto_publish_project=None, cloud_status='Not verified')
+
+
 @app.patch('/api/courses/{cid}')
 async def edit_course(cid,request:Request):
     data=await request.json(); idle(); c=course(cid)
+    previous_project = c['project']
     for k in ('enabled','semester','name','project','org_id','schedule'):
         if k in data:
             if k=='project' and data[k]: project_url(data[k])
@@ -251,6 +271,7 @@ async def edit_course(cid,request:Request):
             if k=='schedule' and data[k]: validate_schedule(data[k])
             if k in ('name','semester') and not str(data[k]).strip(): raise ValueError(f'{k} is required')
             c[k]=data[k]
+    reset_project_verification(c, previous_project)
     c['next_run']=next_run(c.get('schedule') or store.setting('schedule'))
     store.save_course(c)
     return c
@@ -373,7 +394,9 @@ async def import_settings(request:Request):
         if entry['project']: project_url(entry['project'])
         if entry.get('schedule'): validate_schedule(entry['schedule'])
         c=store.course(entry['id']) or {'local_status':'Not checked','cloud_status':'Not verified','last_check':None,'new_count':0}
+        previous_project = c.get('project')
         c.update({k:entry.get(k) for k in ('id','org_id','name','semester','enabled','project','schedule')})
+        reset_project_verification(c, previous_project)
         c['next_run']=next_run(c.get('schedule') or settings['schedule']); clean.append(c)
     for c in clean: store.save_course(c)
     for k in ('schedule','max_pdf_mb','max_pdf_pages','startup_catchup'):

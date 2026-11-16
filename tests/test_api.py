@@ -4,7 +4,7 @@ def test_desktop_protocol_and_local_request_boundary(monkeypatch,tmp_path):
     from fastapi.testclient import TestClient
     from onq.app import app
     with TestClient(app) as client:
-        assert client.get('/api/health').json()=={'application':'onq-library','protocol':2,'version':'0.4.8'}
+        assert client.get('/api/health').json()=={'application':'onq-library','protocol':2,'version':'0.4.9'}
         assert client.patch('/api/settings',json={'paused':True}).status_code==403
         assert client.patch('/api/settings',headers={'X-OnQ-Client':'dashboard','Origin':'https://external.test'},json={'paused':True}).status_code==403
         assert client.patch('/api/settings',headers={'X-OnQ-Client':'dashboard'},json={'paused':True}).status_code==200
@@ -42,7 +42,7 @@ def test_desktop_protocol_and_local_request_boundary(monkeypatch,tmp_path):
         assert client.post('/api/courses/'+other['id']+'/chatgpt/pilot',headers=headers).status_code==409
         assert client.post(route+'/pilot',headers=headers).json()=={'queued':True}
         service.task.result()
-        run_pilot.assert_awaited_once_with([course['id']],'pilot','manual')
+        run_pilot.assert_awaited_once_with([course['id']],'pilot','manual',retry_upload=None)
         assert not client.get('/api/state').json()['settings']['cloud_verified']
 
         auto=route+'/automatic'

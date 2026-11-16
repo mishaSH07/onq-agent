@@ -59,7 +59,7 @@ class HarnessJobs:
             raise ValueError('Replacement requires the exact saved project and a compact snapshot.')
         return plan_replacement(remote, owned, job['files'], limits)
 
-    async def upload_staged(self, jid, course, name, browser, limits, expected_before=None):
+    async def upload_staged(self, jid, course, name, browser, limits, expected_before=None, *, retry_pending=False):
         """Journal one upload; only a fully observed submission can establish ownership."""
         job = self.validate(jid, course)
         files = [file for file in job['files'] if file['upload_name'] == name]
@@ -71,21 +71,28 @@ class HarnessJobs:
         rows = self.store.rows('SELECT * FROM source_uploads WHERE project=? AND name=?', key)
         names = await retry_read(browser.inspect_sources, project)
         if expected_before is not None and set(names) != expected_before:
+            if retry_pending:
+                raise ActionNeeded('Sources changed before the retry. Review the staged release again.')
             raise ActionNeeded(INITIAL_SOURCES_CHANGED)
         reviewed = bool(rows and rows[0]['status'] == 'absent-reviewed')
-        if rows and not reviewed:
+        if retry_pending and (expected_before is None or not rows
+                or (rows[0]['status'], rows[0]['job'], rows[0]['course'], rows[0]['hash'], rows[0]['size'])
+                != ('pending', jid, course['id'], file['hash'], file['size'])):
+            raise ActionNeeded('The pending upload no longer matches this staged file.')
+        if rows and not (reviewed or retry_pending):
             return await self.reconcile_upload(course, project, file, rows[0], names, browser)
         if name in names:
             raise ActionNeeded('This Source name already exists without an app upload record.')
         plan_replacement([{'id': existing, 'name': existing} for existing in names], {}, files, limits)
         backup = Path(job['path']) / name
         with self.store.connect() as db:
-            if reviewed:
+            if reviewed or retry_pending:
                 inserted = db.execute(
                     "UPDATE source_uploads SET status='pending',updated=? "
                     "WHERE project=? AND name=? AND course=? AND job=? AND hash=? AND size=? "
-                    "AND status='absent-reviewed'",
-                    (now(), *key, course['id'], jid, file['hash'], file['size'])
+                    "AND status=?",
+                    (now(), *key, course['id'], jid, file['hash'], file['size'],
+                     'pending' if retry_pending else 'absent-reviewed')
                 ).rowcount
             else:
                 inserted = db.execute(
@@ -103,7 +110,7 @@ class HarnessJobs:
                     "UPDATE source_uploads SET status='absent-reviewed',updated=? "
                     "WHERE project=? AND name=? AND job=? AND status='pending'", (now(), *key, jid)
                 )
-            else:
+            elif not retry_pending:
                 self.store.execute("DELETE FROM source_uploads WHERE project=? AND name=? AND job=? AND status='pending'",
                                    (*key, jid))
             if isinstance(exc.__cause__, (SharedBrowserBlocker, SignInNeeded)):
@@ -306,7 +313,38 @@ class HarnessJobs:
                         await asyncio.sleep(read_delay)
             await asyncio.sleep(delay)
 
-    async def publish_release(self, jid, course, browser, limits=None, *, resume=False, first=False):
+    def pending_upload(self, job):
+        rows = self.store.rows(
+            "SELECT name,job,status FROM source_uploads "
+            "WHERE project=? AND status IN ('pending','removing','restoring')",
+            (job['project'],),
+        )
+        if len(rows) != 1 or rows[0]['job'] != job['id'] or rows[0]['status'] != 'pending':
+            return None
+        name = rows[0]['name']
+        files = job.get('files')
+        return name if isinstance(files, list) and any(f.get('upload_name') == name for f in files) else None
+
+    async def retry_pending_upload(self, job, course, browser, limits, name):
+        if self.pending_upload(job) != name:
+            raise ActionNeeded('The pending upload changed. Review the staged release again.')
+        project = job['project']
+        desired = {f['upload_name']: f for f in job['files']}
+        remaining = desired.keys() - {name}
+        observed = set(await retry_read(browser.inspect_sources, project))
+        if observed == desired.keys():
+            await self.reconcile_release(job, course, browser)
+            return
+        if observed != remaining:
+            raise ActionNeeded('Retry needs the exact staged Sources with only the reviewed file absent.')
+        for sibling in remaining:
+            file = desired[sibling]
+            await retry_read(browser.verify_source, project, sibling, file['hash'], file['size'])
+        await self.upload_staged(job['id'], course, name, browser, limits,
+                                 expected_before=remaining, retry_pending=True)
+
+    async def publish_release(self, jid, course, browser, limits=None, *, resume=False, first=False,
+                              retry_upload=None):
         """Execute one planned release with the worker's browser lock held by the caller."""
         course = self.store.course(course['id'])
         if course is None:
@@ -316,6 +354,10 @@ class HarnessJobs:
         if job.get('format') != 'compact-v1':
             raise ActionNeeded('Replacement requires a compact snapshot.')
         recovering_first = first and job.get('initial_publication')
+        if retry_upload is not None:
+            if first or not resume:
+                raise ValueError('Upload retry requires an approved replacement release.')
+            await self.retry_pending_upload(job, course, browser, limits, retry_upload)
         if resume or recovering_first:
             try:
                 await self.reconcile_release(job, course, browser)
@@ -343,6 +385,8 @@ class HarnessJobs:
                      if recovering_first and record['job'] == jid and name in desired}
             inspect = browser.inspect_initial_sources
         before = await retry_read(inspect, project)
+        if retry_upload is not None and set(before) != desired:
+            raise ActionNeeded('Sources changed after the reviewed upload. Review the project again.')
         if first and (set(before) != owned.keys() or len(before) != len(owned)):
             raise ActionNeeded(INITIAL_SOURCES_CHANGED)
         if first:

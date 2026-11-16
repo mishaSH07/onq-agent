@@ -6,7 +6,7 @@ import {api} from './api';
 import {HandoffPanel} from './HandoffPanel';
 
 type Schedule={kind:string,time:string,weekday:number,hours:number,timezone:string};
-type Publishing={destination?:string|null,staged_job?:string|null,eligible:boolean,automatic:boolean,pilot_available:boolean,pilot_upload?:{name:string,status:string}|null,local_release:string|null,verified_release:string|null,last_verified:string|null,staged_count:number|null,pending_release:boolean};
+type Publishing={destination?:string|null,staged_job?:string|null,retry_upload?:string|null,eligible:boolean,automatic:boolean,pilot_available:boolean,pilot_upload?:{name:string,status:string}|null,local_release:string|null,verified_release:string|null,last_verified:string|null,staged_count:number|null,pending_release:boolean};
 type Course={publishing?:Publishing,handoff?:{pending:number,total:number,reported:number,removal_pending:number},id:string,name:string,semester:string,enabled:boolean,org_id:string,project:string,schedule:Schedule|null,next_run:string|null,last_check:string|null,local_status:string,cloud_status:string,new_count:number};
 type Run={id:string,course:string,stage:string,status:string,message:string,started:string,changed:number};
 type HarnessJob={id:string,course_name:string,status:string,trigger:string,created:string,error:string};
@@ -40,7 +40,7 @@ function projectStatus(c:Course){
 function App(){
  const [state,setState]=useState<State|null>(null),[page,setPage]=useState(location.hash==='#activity'?'Activity':'Overview'),[query,setQuery]=useState(''),[term,setTerm]=useState('Selected courses');
  const [uploadCourse,setUploadCourse]=useState<Course|null>(null);
- const [publishReview,setPublishReview]=useState<{id:string,name:string,project:string,job:string,count:number}|null>(null);
+ const [publishReview,setPublishReview]=useState<{id:string,name:string,project:string,job:string,count:number,retryFile?:string}|null>(null);
  const [sourceChecks,setSourceChecks]=useState<Record<string,{project:string,count:number}>>({});
  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[pending,setPending]=useState(false),[edit,setEdit]=useState<Course|null>(null);
  const [selected,setSelected]=useState<Course|null>(null),[library,setLibrary]=useState<{items:Item[],releases:Release[]}|null>(null),[versions,setVersions]=useState<{title:string,rows:Version[]}|null>(null);
@@ -142,6 +142,12 @@ function App(){
       id:c.id,name:c.name,project:publishing.destination,job:publishing.staged_job,count:publishing.staged_count??0
      });
     }}>Verify and publish</button>}
+    {publishing?.retry_upload&&<button disabled={busy} onClick={()=>{
+     if(publishing.destination&&publishing.staged_job)setPublishReview({
+      id:c.id,name:c.name,project:publishing.destination,job:publishing.staged_job,
+      count:publishing.staged_count??0,retryFile:publishing.retry_upload??undefined
+     });
+    }}>Review pending upload</button>}
     <button disabled={busy||!c.publishing?.eligible||!c.publishing.local_release} onClick={()=>run('publish',c)}>Publish now</button>
     <label className="check-label"><input type="checkbox" checked={!!c.publishing?.automatic} disabled={busy||!c.publishing?.eligible} onChange={e=>action(()=>api(`/courses/${c.id}/chatgpt/automatic`,'PATCH',{enabled:e.target.checked}))}/> Publish after sync</label>
     <button disabled={busy} onClick={()=>action(()=>api(`/courses/${c.id}/chatgpt/login`,'POST'),'Sign in in dedicated Chrome, then use its menu to exit before checking Sources.')}>Open dedicated Chrome</button>
@@ -161,19 +167,21 @@ function App(){
  {page==='Overview'&&<section className="panel"><h2>Latest activity</h2><p>{state.totals?.files??'—'} source files collected · {state.totals?.versions??'—'} preserved versions</p>{state.runs.slice(0,3).map(r=><div className="list-row" key={r.id}><div><b>{state.courses.find(c=>c.id===r.course)?.name||'Workspace'} · {r.stage}</b><small>{date(r.started)} · {r.changed} new/revised originals</small><p>{r.message}</p></div><Badge value={r.status}/></div>)}<button onClick={()=>setPage('Activity')}>View full activity</button></section>}
  <footer><span><ShieldCheck size={14}/> Your originals stay yours.</span><span>OnQ Agent · Local workspace</span></footer></div></main>
  {uploadCourse&&<HandoffPanel course={uploadCourse} close={()=>setUploadCourse(null)} onUpdate={refresh}/>}
- {publishReview&&<div className="overlay"><section className="modal" role="dialog" aria-modal="true" aria-label="Confirm first publication" onKeyDown={e=>{if(e.key==='Escape')setPublishReview(null);}}>
-  <h2>Verify and publish</h2>
+ {publishReview&&<div className="overlay"><section className="modal" role="dialog" aria-modal="true" aria-label={publishReview.retryFile?'Confirm upload retry':'Confirm first publication'} onKeyDown={e=>{if(e.key==='Escape')setPublishReview(null);}}>
+  <h2>{publishReview.retryFile?'Review pending upload':'Verify and publish'}</h2>
   <p><strong>{publishReview.name}</strong></p>
   <p style={{overflowWrap:'anywhere'}}>{publishReview.project}</p>
-  <p>OnQ Agent will check the project in dedicated Chrome, upload {publishReview.count} staged course files, and download each one to verify it. The project must be empty for the first attempt.</p>
+  {publishReview.retryFile?<p>OnQ Agent will check the exact Sources and retry <strong>{publishReview.retryFile}</strong> once if it is missing. If the file is already there, the app will verify its downloaded bytes.</p>:
+  <p>OnQ Agent will check the project in dedicated Chrome, upload {publishReview.count} staged course files, and download each one to verify it. The project must be empty for the first attempt.</p>}
   <div className="modal-actions">
    <button autoFocus onClick={()=>setPublishReview(null)}>Cancel</button>
    <button className="primary" disabled={busy} onClick={()=>{
     const review=publishReview;
     setPublishReview(null);
-    void action(()=>api(`/courses/${review.id}/chatgpt/verify-and-publish`,'POST',{project:review.project,job:review.job}),
+    void action(()=>api(`/courses/${review.id}/chatgpt/${review.retryFile?'retry-upload':'verify-and-publish'}`,'POST',
+     {project:review.project,job:review.job,...(review.retryFile?{name:review.retryFile}:{})}),
      'Verification started. Check this course or Activity for the result.');
-   }}>Confirm and publish</button>
+   }}>{publishReview.retryFile?'Confirm retry':'Confirm and publish'}</button>
   </div>
  </section></div>}
  {edit&&<div className="overlay" onClick={()=>setEdit(null)}><section className="modal" role="dialog" aria-modal="true" aria-label="Course settings" onClick={e=>e.stopPropagation()}><div className="modal-title"><h2>Course settings</h2><button aria-label="Close" onClick={()=>setEdit(null)}><X size={20}/></button></div><div className="two-fields"><label>Course name<input value={edit.name} onChange={e=>setEdit({...edit,name:e.target.value})}/></label><label>Semester<input value={edit.semester} onChange={e=>setEdit({...edit,semester:e.target.value})}/></label></div><label>onQ course ID<input value={edit.org_id} onChange={e=>setEdit({...edit,org_id:e.target.value})}/></label><label>ChatGPT project URL<input value={edit.project} placeholder="https://chatgpt.com/g/g-p-…/project" onChange={e=>setEdit({...edit,project:e.target.value})}/></label><label className="check-label"><input type="checkbox" checked={!!edit.schedule} onChange={e=>setEdit({...edit,schedule:e.target.checked?{...state.settings.schedule}:null})}/> Use a custom schedule</label>{edit.schedule&&<ScheduleFields value={edit.schedule} onChange={s=>setEdit({...edit,schedule:s})}/>}<div className="modal-actions"><button disabled={busy} onClick={()=>openUpload(edit)}>Prepare manual upload</button><button className="primary" disabled={busy} onClick={()=>action(async()=>{await api('/courses/'+edit.id,'PATCH',edit);setEdit(null);})}>Save course</button></div><p className="hint">Save the destination, then use Verify and publish in Ready for ChatGPT to unlock automatic publishing.</p></section></div>}

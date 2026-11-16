@@ -193,6 +193,36 @@ def test_uncertain_mutation_reconciles_before_any_further_write(setup, monkeypat
         assert expected in [r['status'] for r in store.rows('SELECT status FROM source_uploads')]
         if operation == 'removal':
             assert browser.writes.count(('remove', job['project'], old['files'][0]['upload_name'])) == 1
+@pytest.mark.parametrize('inventory', ['exact', 'extra', 'late'])
+def test_explicit_retry_resolves_only_the_exact_pending_upload(setup, monkeypatch, inventory):
+    from onq import publisher
+
+    store, (course, *_), service, browser = setup
+    job = stage(store, course)
+    name = job['files'][0]['upload_name']
+    browser.files[job['project']] = {}
+    browser.uncertain = 'absent'
+    monkeypatch.setattr(publisher, 'RETRY_DELAYS', (0, 0))
+    asyncio.run(service.run(None, 'resume-publishing'))
+    browser.uncertain = None
+
+    async def retry():
+        service.start_retry_upload(course, job['project'], job['id'], name)
+        await service.task
+
+    if inventory == 'extra':
+        browser.files[job['project']]['unrelated.pdf'] = b'leave intact'
+    elif inventory == 'late':
+        browser.files[job['project']][name] = (store.root/job['path']/name).read_bytes()
+    asyncio.run(retry())
+    assert browser.writes.count(('upload', job['project'], name)) == (2 if inventory == 'exact' else 1)
+    assert not [op for op in browser.writes if op[0] == 'remove']
+    assert (HarnessJobs(store).get(job['id'])['status'] == 'verified') == (inventory != 'extra')
+    assert store.rows('SELECT status FROM source_uploads') == [
+        {'status': {'exact': 'owned', 'extra': 'pending', 'late': 'reconciled'}[inventory]}
+    ]
+
+
 def test_temporary_reads_back_off_without_repeating_writes(setup, monkeypatch):
     from playwright.async_api import Error as ChromeError
     from onq import publisher
@@ -262,10 +292,10 @@ def test_dashboard_resume_publishing_uses_isolated_fixtures(setup, monkeypatch):
 
     release = Event()
     upload = browser.upload_source
-    async def upload_after_pause(*args):
+    async def upload_after_pause(*args, **kwargs):
         while not release.is_set():
             await asyncio.sleep(0.05)
-        await upload(*args)
+        await upload(*args, **kwargs)
     browser.upload_source = upload_after_pause
     inspect = browser.inspect_sources
     async def inspect_with_blocker(project):
@@ -314,6 +344,34 @@ def test_dashboard_resume_publishing_uses_isolated_fixtures(setup, monkeypatch):
             expect(batch.get_by_text('Verified', exact=True)).to_be_visible()
             expect(resume).to_be_disabled()
             assert [project for _, project, _ in browser.writes] == [second['project'], third['project']]
+
+            interrupted = stage(store, third, b'# New staged material')
+            pending_name = interrupted['files'][0]['upload_name']
+            browser.files[third['project']].clear()
+            browser.uncertain = 'absent'
+            from onq import publisher
+            monkeypatch.setattr(publisher, 'RETRY_DELAYS', (0, 0))
+            expect(resume).to_be_enabled(timeout=10000)
+            resume.click()
+            review = page.get_by_role('button', name='Review pending upload', exact=True)
+            expect(review).to_be_enabled(timeout=10000)
+            browser.uncertain = None
+            review.click()
+            dialog = page.get_by_role('dialog', name='Confirm upload retry')
+            expect(dialog.get_by_text(third['project'], exact=True)).to_be_visible()
+            expect(dialog.get_by_text(pending_name, exact=True)).to_be_visible()
+            retry_path = f"/api/courses/{third['id']}/chatgpt/retry-upload"
+            request = {'project': third['project'], 'job': interrupted['id'], 'name': pending_name}
+            assert client.post(retry_path, json=request).status_code == 403
+            headers = {'X-OnQ-Client': 'dashboard'}
+            assert client.post(retry_path, json={**request, 'name': 'other.pdf'}, headers=headers).status_code == 409
+            dialog.get_by_role('button', name='Confirm retry').click()
+            expect(review).to_have_count(0, timeout=10000)
+            assert HarnessJobs(store).get(interrupted['id'])['status'] == 'verified'
+            assert [op for op in browser.writes if op[2] == pending_name] == [
+                ('upload', third['project'], pending_name),
+                ('upload', third['project'], pending_name),
+            ]
         finally:
             release.set()
             chrome.close()

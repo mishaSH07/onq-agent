@@ -443,13 +443,12 @@ class Publisher:
         except SourceReadbackTimeout:
             if page.url != destination:
                 raise
-            if expected_size > 8 * 1024**2:
-                # Leave the upload tab intact while the document becomes downloadable.
-                try:
-                    await self.verify_source_on_page(page, project, name, expected_hash, expected_size)
-                except SourceReadbackTimeout:
-                    if page.url != destination:
-                        raise
+            # Even a small document can appear before its download is ready.
+            try:
+                await self.verify_source_on_page(page, project, name, expected_hash, expected_size)
+            except SourceReadbackTimeout:
+                if page.url != destination:
+                    raise
             # The persisted inventory and exact bytes must still verify after reopening.
         await self.confirm_source_inventory(project, {*before, name})
         await self.verify_source(project, name, expected_hash, expected_size)

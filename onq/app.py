@@ -82,6 +82,8 @@ def publishing_state(c, jobs):
             'pilot_available': project == PILOT_PROJECT, 'local_release': local,
             'destination': project, 'staged_job': staged['id'] if staged else None,
             'pilot_upload': pilot_upload_status(store) if project == PILOT_PROJECT else None,
+            'retry_upload': HarnessJobs(store).pending_upload(staged)
+                if staged and eligible and c['enabled'] and staged['status'] != 'verified' else None,
             'verified_release': verified['release'] if verified else None,
             'last_verified': verified['updated'] if verified else None,
             'staged_count': len(staged['files']) if staged and isinstance(staged.get('files'), list) else None,
@@ -136,6 +138,16 @@ async def verify_and_publish(cid, request: Request):
     if not isinstance(data, dict) or any(not isinstance(data.get(key), str) for key in ('project', 'job')):
         raise ValueError('Confirm the exact project destination and staged bundle.')
     service.start_verify_and_publish(course(cid), data['project'], data['job'])
+    return {'queued': True}
+
+
+@app.post('/api/courses/{cid}/chatgpt/retry-upload')
+async def retry_chatgpt_upload(cid, request: Request):
+    data = await request.json()
+    if not isinstance(data, dict) or any(not isinstance(data.get(key), str) or not data[key]
+                                         for key in ('project', 'job', 'name')):
+        raise ValueError('Confirm the exact project, staged release, and pending filename.')
+    service.start_retry_upload(course(cid), data['project'], data['job'], data['name'])
     return {'queued': True}
 
 

@@ -42,7 +42,7 @@ class Service:
         return (self.publishing_verified(course)
                 and course.get('auto_publish_project') == project_url(course['project']))
 
-    async def publish_job(self, course, harness, job, *, resume=False):
+    async def publish_job(self, course, harness, job, *, resume=False, retry_upload=None):
         if not self.publishing_verified(course):
             raise ActionNeeded('Publishing is disabled until the project passes the app pilot.')
         if not job:
@@ -56,7 +56,8 @@ class Service:
             # The exact storage view is a prerequisite shared by all projects.
             raise SharedBrowserBlocker(str(exc)) from exc
         self.active = {'course': course['name'], 'stage': 'Replacing and verifying Sources'}
-        count = await harness.publish_release(job['id'], course, self.publisher, limits, resume=resume)
+        count = await harness.publish_release(job['id'], course, self.publisher, limits, resume=resume,
+                                              retry_upload=retry_upload)
         self.store.update_course(course['id'], cloud_status='Verified')
         return count
 
@@ -122,15 +123,26 @@ class Service:
             raise ActionNeeded('No eligible courses have a pending release.')
         self.start(mode='resume-publishing')
 
+    def start_retry_upload(self, course, project, jid, name):
+        self.check_idle()
+        harness = HarnessJobs(self.store)
+        if not course['enabled'] or not self.publishing_verified(course) or project != project_url(course['project']):
+            raise ActionNeeded('The course or approved project changed. Review the staged release.')
+        job = next((job for saved, job, _ in self.resume_candidates(harness.list())
+                    if saved['id'] == course['id'] and job and job['id'] == jid), None)
+        if not job or job['status'] == 'verified' or harness.pending_upload(job) != name:
+            raise ActionNeeded('The pending upload changed. Review the staged release again.')
+        self.start([course['id']], 'publish', retry_upload=(jid, name))
+
     def check_idle(self):
         if self.task and not self.task.done():
             raise ActionNeeded('A run is already in progress. Please wait for it to finish.')
         if self.lock.locked():
             raise ActionNeeded('The browser is busy; try again shortly.')
 
-    def start(self,cids=None,mode='sync',trigger='manual'):
+    def start(self,cids=None,mode='sync',trigger='manual',*,retry_upload=None):
         self.check_idle()
-        self.task=asyncio.create_task(self.run(cids,mode,trigger))
+        self.task=asyncio.create_task(self.run(cids,mode,trigger,retry_upload=retry_upload))
 
     async def run_resume_publishing(self):
         harness = HarnessJobs(self.store)
@@ -197,7 +209,7 @@ class Service:
             self.resume_batch['running'] = False
             self.active = None
 
-    async def run(self,cids,mode,trigger='manual'):
+    async def run(self,cids,mode,trigger='manual',*,retry_upload=None):
         async with self.lock:
             if mode == 'resume-publishing':
                 await self.run_resume_publishing()
@@ -227,12 +239,20 @@ class Service:
                         if not self.publishing_verified(c):
                             raise ActionNeeded('Publishing is disabled until the project passes the app pilot.')
                         harness = HarnessJobs(self.store)
-                        job = await asyncio.to_thread(harness.enqueue, c, trigger)
+                        if retry_upload is None:
+                            job = await asyncio.to_thread(harness.enqueue, c, trigger)
+                            name = None
+                        else:
+                            jid, name = retry_upload
+                            try:
+                                job = await asyncio.to_thread(harness.validate, jid, c)
+                            except (OSError, ValueError, KeyError, TypeError) as exc:
+                                raise ActionNeeded('The staged release changed. Review it again.') from exc
                         if job and job['status'] == 'verified':
                             self.store.update_course(c['id'], cloud_status='Verified')
                             self.store.finish_run(rid, 'success', 'Current release was already verified.')
                             continue
-                        count = await self.publish_job(c, harness, job)
+                        count = await self.publish_job(c, harness, job, resume=name is not None, retry_upload=name)
                         self.store.finish_run(rid,'success',f'Verified release in project with {count} visible Sources.')
                         continue
                     if mode=='sync':

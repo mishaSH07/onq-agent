@@ -214,11 +214,17 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
     assert chooser.set_files.await_count == 3
     assert publisher.verify_source.await_count == 2
 
+    publisher.verify_source_on_page.reset_mock()
+    ordering.reset_mock()
+    publisher.verify_source_on_page.side_effect = [SourceReadbackTimeout('still processing'), None]
+    asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
+    assert [call[0] for call in ordering.mock_calls] == ['readback','readback','reopen']
+
     publisher.verify_source_on_page.side_effect = ActionNeeded('downloaded bytes do not match')
     with pytest.raises(ActionNeeded, match='bytes do not match'):
         asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
-    assert chooser.set_files.await_count == 4
-    assert publisher.verify_source.await_count == 2
+    assert chooser.set_files.await_count == 5
+    assert publisher.verify_source.await_count == 3
 
 def test_storage_headroom_is_conservative_and_rejects_unknown_format():
     import pytest

@@ -33,7 +33,7 @@ While the batch runs, the worker opens or reuses dedicated Chrome windows and pa
 
 ## Local files and privacy
 
-New originals use their Toronto collection time in the filename. New or changed ChatGPT bundle files use the local release time. When a file is unchanged, it keeps its existing name.
+New originals use their Toronto collection time in the filename. New or changed ChatGPT bundle files use the course code and Toronto release time, such as `CISC235-11-24-2026-7.05AM-master.md`. Releases within the same minute use a numbered suffix when needed. When a file is unchanged, it keeps its existing name.
 
 The default archive is the Windows Documents folder under `onQ Library`. Existing installs keep their configured archive and their metadata, run history, and dedicated Chrome profiles in `%LOCALAPPDATA%\onQ Library`. The older folder name is retained for compatibility. The package and dashboard use the OnQ Agent name.
 

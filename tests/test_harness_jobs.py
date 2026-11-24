@@ -576,7 +576,6 @@ def test_approved_migration_keeps_original_backup_and_verifies_result(prepared, 
 
 
 def test_publish_names_keep_unchanged_sources_and_stamp_new_bytes(prepared, monkeypatch):
-    import re
     from onq import harness_jobs
 
     store, course, harness = prepared
@@ -586,8 +585,10 @@ def test_publish_names_keep_unchanged_sources_and_stamp_new_bytes(prepared, monk
                   ('2026-11-13T14:30:15.123456+00:00', course['id']))
     first = harness.enqueue(course)
     first_names = {file['name']: file['upload_name'] for file in first['files']}
-    assert all(re.search(r'2026-11-13_09-30-15\.123456-0500', name)
-               for name in first_names.values())
+    assert first_names == {
+        'master.md': 'CISC204-11-13-2026-9.30AM-master.md',
+        'lectures-and-info.pdf': 'CISC204-11-13-2026-9.30AM-lectures-and-info.pdf',
+    }
     assert harness.enqueue(course)['files'] == first['files']
     store.execute("UPDATE harness_jobs SET status='verified' WHERE id=?", (first['id'],))
 
@@ -600,11 +601,50 @@ def test_publish_names_keep_unchanged_sources_and_stamp_new_bytes(prepared, monk
     next_job = harness.enqueue(course)
     next_names = {file['name']: file['upload_name'] for file in next_job['files']}
     assert next_names['lectures-and-info.pdf'] == first_names['lectures-and-info.pdf']
-    assert '2026-11-13_10-30-00.000001-0500' in next_names['master.md']
+    assert next_names['master.md'] == 'CISC204-11-13-2026-10.30AM-master.md'
 
     # Repairing a damaged snapshot preserves the names already in its journal.
     (store.root / next_job['path'] / next_names['master.md']).unlink()
     assert harness.enqueue(course)['files'] == next_job['files']
+
+
+@pytest.mark.parametrize('course_name,created,expected', [
+    ('CISC 235', '2026-11-24T12:05:00+00:00', 'CISC235-11-24-2026-7.05AM-master.md'),
+    ('ECON 212', '2026-07-24T23:05:00+00:00', 'ECON212-07-24-2026-7.05PM-master.md'),
+    ('CISC 220', '2026-11-24T05:00:00+00:00', 'CISC220-11-24-2026-12.00AM-master.md'),
+])
+def test_publication_name_uses_course_and_toronto_time(prepared, monkeypatch, course_name, created, expected):
+    from onq import harness_jobs
+
+    store, course, harness = prepared
+    course = {**course, 'name': course_name}
+    store.save_course(course)
+    monkeypatch.setattr(harness_jobs, 'compact_sources', lambda *args: [('master.md', b'notes')])
+    store.execute('UPDATE releases SET created=? WHERE course=?', (created, course['id']))
+    job = harness.enqueue(course)
+    assert job['files'][0]['upload_name'] == expected
+
+
+def test_publication_names_distinguish_revisions_in_the_same_minute(prepared, monkeypatch):
+    from onq import harness_jobs
+
+    store, course, harness = prepared
+    files = [('master.md', b'first')]
+    monkeypatch.setattr(harness_jobs, 'compact_sources', lambda *args: files)
+    created = '2026-11-13T14:30:00+00:00'
+    store.execute('UPDATE releases SET created=? WHERE course=?', (created, course['id']))
+    first = harness.enqueue(course)
+    store.execute("UPDATE harness_jobs SET status='verified' WHERE id=?", (first['id'],))
+    files = [('master.md', b'second')]
+    store.ingest(course, 'one', 'Lecture', 'https://example.test/one',
+                 b'# Updated', 'lesson.md', 'lectures')
+    release, _ = build(store, course)
+    store.execute('UPDATE releases SET created=? WHERE id=?',
+                  ('2026-11-13T14:30:01+00:00', release['id']))
+    second = harness.enqueue(course)
+    assert first['files'][0]['upload_name'] == 'CISC204-11-13-2026-9.30AM-master.md'
+    assert second['files'][0]['upload_name'] == 'CISC204-11-13-2026-9.30AM-2-master.md'
+    assert harness.enqueue(course)['files'] == second['files']
 
 
 def test_scheduled_completion_reports_all_courses_and_manual_sync_does_not(prepared):

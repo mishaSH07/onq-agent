@@ -2,13 +2,15 @@
 import asyncio
 import json
 import uuid
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zoneinfo import ZoneInfo
 from .browser import ActionNeeded, SharedBrowserBlocker, SignInNeeded
 from .compact_sources import compact_sources
 from . import publisher
 from .publisher import UncertainSourceOperation, UploadNotSubmitted, plan_replacement, project_url, retry_read
-from .store import digest, filename_stamp, now, safe
+from .store import digest, now, safe
 
 INITIAL_SOURCES_CHANGED = (
     'The saved project already contains Sources outside this verification attempt. '
@@ -463,8 +465,13 @@ class HarnessJobs:
         # Preserve existing names for identical bytes, including legacy names.
         prior_names = {(f['name'], f['hash'], f['size']): f['upload_name']
                        for f in previous_files if f.get('upload_name')}
-        stamp = filename_stamp(release['created'])
-        prefix = 'onqa-pilot' if c['id'].startswith('pilot') else f'onqa-{safe(c["name"])[:40]}'
+        local_time = datetime.fromisoformat(release['created']).astimezone(ZoneInfo('America/Toronto'))
+        stamp = local_time.strftime('%m-%d-%Y-') + local_time.strftime('%I.%M%p').lstrip('0')
+        prefix = 'onqa-pilot' if c['id'].startswith('pilot') else ''.join(safe(c['name']).split())[:40]
+        reserved_names = {f['upload_name'] for f in previous_files if f.get('upload_name')}
+        reserved_names.update(row['name'] for row in self.store.rows(
+            'SELECT name FROM source_uploads WHERE project=?', (project_url(c['project']),)
+        ))
         source_root=(self.store.root/release['path']).resolve()
         if not source_root.is_relative_to(self.store.root):raise ValueError('Bundle is outside the library')
         max_bytes = int(self.store.setting('max_pdf_mb')) * 1024 * 1024
@@ -478,7 +485,14 @@ class HarnessJobs:
             staging.mkdir()
             for name, data in sources:
                 sha = digest(data)
-                upload_name = prior_names.get((name, sha, len(data)), f'{prefix}-{stamp}-{name}')
+                upload_name = prior_names.get((name, sha, len(data)))
+                if upload_name is None:
+                    upload_name = f'{prefix}-{stamp}-{name}'
+                    revision = 2
+                    while upload_name in reserved_names:
+                        upload_name = f'{prefix}-{stamp}-{revision}-{name}'
+                        revision += 1
+                reserved_names.add(upload_name)
                 if Path(upload_name).name != upload_name:
                     raise ValueError('Invalid staged upload name')
                 (staging / upload_name).write_bytes(data)

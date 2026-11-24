@@ -1,0 +1,14 @@
+title = "OnQ Agent secret and private-link checks"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "private-chatgpt-project"
+description = "Personal ChatGPT project identifier"
+regex = '''g-p-[0-9a-f]{24,}'''
+
+[[rules]]
+id = "private-google-drive-resource"
+description = "Personal Drive or Docs resource URL"
+regex = '''(?:drive\.google\.com/(?:file/d/|drive/folders/)|docs\.google\.com/(?:document|spreadsheets|presentation)/d/)[A-Za-z0-9_-]{20,}'''

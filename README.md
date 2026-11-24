@@ -7,7 +7,7 @@ OnQ Agent is a Windows automation app for Queen's onQ. It collects course materi
 Open **OnQ Agent** from the desktop shortcut or run `release\win-unpacked\OnQ Agent.exe`. Keep the entire `win-unpacked` folder together when moving the portable build.
 
 1. Connect onQ and complete sign-in and any two-factor authentication in the dedicated Chrome window.
-2. Discover courses and select **Collect this course** for the ones you want the agent to track. **File Library** shows those courses. Deselecting a course keeps its archived materials on disk.
+2. Default project links are examples. Discover courses and select **Collect this course** for the ones you want the agent to track. **File Library** shows those courses. Deselecting a course keeps its archived materials on disk.
 3. Confirm the saved ChatGPT Project URL for each course in its settings. In **Ready for ChatGPT → ChatGPT Publishing**, open dedicated Chrome to sign in to ChatGPT, then choose **Exit** from that dedicated Chrome window’s menu to release the profile.
 4. Use **Sync all courses** or **Sync now** on a course to collect materials and stage its bundle. If the bundle already exists, use **Queue desktop agent** to stage it for the saved project.
 5. For a new project, choose **Verify and publish** in **ChatGPT Publishing**. Review the course and exact URL, then confirm. The agent checks that Sources is empty and the staged bundle fits, uploads the course files, and verifies the exact inventory and each downloaded file. After verification, you can choose **Publish after sync**.

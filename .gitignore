@@ -12,3 +12,23 @@ backend-dist/
 build-worker/
 *.spec
 evidence/*.png
+
+# Private runtime and audit artifacts
+evidence/
+.private-notes/
+DRIVE_PILOT.md
+TEST_REPORT.md
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.session
+*.before-manual
+profiles/
+*.pem
+*.key
+*.pfx
+*.bundle

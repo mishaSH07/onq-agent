@@ -7,6 +7,6 @@ markdownify>=1,<2
 tzdata>=2025
 httpx>=0.28,<1
 pytest>=8,<10
-filelock>=3.18,<4
+filelock>=4.2.1,<5
 pywin32>=310; sys_platform == 'win32'
 fonttools>=4.60,<5

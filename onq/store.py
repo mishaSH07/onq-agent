@@ -11,10 +11,10 @@ from zoneinfo import ZoneInfo
 
 CATEGORIES = ['lectures', 'assignments', 'practice-tests', 'solutions', 'course-info', 'code', 'media']
 SEEDS = [
-    ('1001', 'CISC 204', 'g-p-example-project'),
-    ('1002', 'CISC 220', 'g-p-example-project'),
-    ('', 'CISC 235', 'g-p-example-project'),
-    ('1004', 'ECON 212', 'g-p-example-project'),
+    ('', 'CISC 204', 'g-p-example-cisc204'),
+    ('', 'CISC 220', 'g-p-example-cisc220'),
+    ('', 'CISC 235', 'g-p-example-cisc235'),
+    ('', 'ECON 212', 'g-p-example-econ212'),
 ]
 
 def now():

@@ -5,6 +5,7 @@
 - Made the working repository public and confirmed anonymous metadata access. The Windows checkout continues to push to the same repository URL.
 - Replaced the old portfolio-copy pin with the working repository and updated the LinkedIn project attachment. Verified the saved destination after a fresh page load. The separate portfolio-copy repository remains intact pending the owner's deletion decision.
 - This publication checkpoint did not operate the installed worker or verify live ChatGPT publishing. The separate browser-verification recovery remains unfinished.
+- Branch cleanup from baseline `af4a183`: confirmed both former feature tips are ancestors of master with no unique commits, then removed `codex/resume-publishing` and `codex/verify-and-publish` locally and remotely using exact remote-tip leases. Verified master is the sole remaining branch. No application files changed; application tests were not needed for this ref-only cleanup.
 
 # Security publication preparation - November 24, 2026
 

@@ -91,6 +91,10 @@ class UploadNotSubmitted(ActionNeeded):
     """The browser failed before any file bytes were handed to the upload control."""
 
 
+class RemovalNotSubmitted(ActionNeeded):
+    """Removal preflight failed before the remote Delete control was invoked."""
+
+
 class SourceReadbackTimeout(ActionNeeded):
     """The browser did not finish a readback within its bounded wait."""
 
@@ -144,7 +148,7 @@ class Publisher:
     async def source_limits(self, max_file_bytes):
         ctx = await self.browsers.context('chatgpt')
         page = self.storage_page
-        retrying = page is not None and not page.is_closed()
+        retrying = page is not None and not page.is_closed() and page.context is ctx
         if not retrying:
             page = await ctx.new_page()
         keep_open = False
@@ -353,18 +357,21 @@ class Publisher:
 
     async def remove_source(self, project, name, expected_hash, expected_size, before):
         """Remove a byte-verified Source and confirm the exact remaining inventory."""
-        page = await self.verify_source(project, name, expected_hash, expected_size)
-        if name not in before or set(await self.source_names(page, project)) != set(before):
-            raise ActionNeeded('Sources changed before removal; refresh the replacement plan.')
-        action = await self.source_action(page, name)
-        menu = page.get_by_role('menu', name='Actions for ' + name, exact=True)
-        delete = menu.get_by_role('menuitem', name='Delete', exact=True)
         try:
+            page = await self.verify_source(project, name, expected_hash, expected_size)
+            if name not in before or set(await self.source_names(page, project)) != set(before):
+                raise ActionNeeded('Sources changed before removal; refresh the replacement plan.')
+            action = await self.source_action(page, name)
+            menu = page.get_by_role('menu', name='Actions for ' + name, exact=True)
+            delete = menu.get_by_role('menuitem', name='Delete', exact=True)
             if not await menu.count():
                 await action.click(timeout=10000)
             await delete.wait_for(state='visible', timeout=10000)
             if page.url != sources_url(project) or await menu.count() != 1 or await delete.count() != 1:
                 raise ActionNeeded('The exact Source delete control could not be confirmed.')
+        except Exception as exc:
+            raise RemovalNotSubmitted(str(exc)) from exc
+        try:
             await delete.click(timeout=10000)
             await action.wait_for(state='detached', timeout=15000)
         except PlaywrightTimeout as exc:

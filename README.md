@@ -23,6 +23,7 @@ While the batch runs, the worker opens or reuses dedicated Chrome windows and pa
 
 ## Publishing and recovery
 
+- After using **Open dedicated Chrome** to sign in, choose **Exit** from that dedicated Chrome window's menu so the app can use its saved profile. Once publishing starts, leave the Chrome window opened by the worker running until the batch finishes. If it is closed, retry publishing to open a fresh session; ChatGPT may request human verification again.
 - If Sources already contains files, use **Manual upload** for that project or save an empty project link and stage the bundle again. Changing the saved destination resets verification and the automatic publishing setting.
 - After an interruption, retry **Verify and publish** for the same staged bundle. The agent checks its upload journal and downloads files left by that attempt before it continues. If a previous upload cannot be confirmed, check Sources and follow the action shown in the dashboard.
 - **Resume publishing** sends already staged, current releases for eligible courses. It processes one course at a time and skips verified releases. After reconnecting ChatGPT, click it to publish pending bundles without collecting again.

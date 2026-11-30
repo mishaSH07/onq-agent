@@ -241,6 +241,30 @@ def test_removal_requires_owned_obsolete_file_intact_backup_and_observed_complet
         asyncio.run(harness.remove_staged(replacement['id'],course,name,browser,limits))
     browser.remove_source.assert_awaited_once()
 
+def test_readback_failure_before_removal_keeps_owned_journal(prepared):
+    from unittest.mock import AsyncMock, Mock
+    from onq.browser import ActionNeeded
+    from onq.publisher import Publisher, SourceReadbackTimeout
+
+    store, course, harness = prepared
+    original = harness.enqueue(course)
+    name = original['files'][0]['upload_name']
+    limits = {'max_files':4,'max_file_bytes':100000,'available_bytes':100000}
+    browser = Mock(inspect_sources=AsyncMock(return_value=[]), upload_source=AsyncMock())
+    asyncio.run(harness.upload_staged(original['id'],course,name,browser,limits))
+    store.ingest(course,'one','Lecture','https://example.test/one',b'# Revised','lesson.md','lectures')
+    build(store,course)
+    replacement = harness.enqueue(course)
+    publisher = Publisher(store, None)
+    publisher.inspect_sources = AsyncMock(return_value=[name])
+    publisher.verify_source = AsyncMock(side_effect=SourceReadbackTimeout('download timed out'))
+    publisher.source_action = AsyncMock()
+    with pytest.raises(ActionNeeded, match='download timed out'):
+        asyncio.run(harness.remove_staged(replacement['id'],course,name,publisher,limits))
+    publisher.source_action.assert_not_awaited()
+    assert store.rows('SELECT status FROM source_uploads') == [{'status':'owned'}]
+
+
 @pytest.mark.parametrize('interrupted',[False,True])
 def test_removal_recovery_restores_backup_after_restart_and_refuses_duplicate(prepared,interrupted):
     from unittest.mock import AsyncMock, Mock

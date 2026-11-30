@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from .browser import ActionNeeded, SharedBrowserBlocker, SignInNeeded
 from .compact_sources import compact_sources
 from . import publisher
-from .publisher import UncertainSourceOperation, UploadNotSubmitted, plan_replacement, project_url, retry_read
+from .publisher import UncertainSourceOperation, UploadNotSubmitted, RemovalNotSubmitted, plan_replacement, project_url, retry_read
 from .store import digest, now, safe
 
 INITIAL_SOURCES_CHANGED = (
@@ -178,7 +178,16 @@ class HarnessJobs:
                 raise ActionNeeded('The Source ownership record changed before removal.')
             db.execute('INSERT OR REPLACE INTO source_removals VALUES (?,?,?,?)',
                        (project, name, jid, json.dumps(names)))
-        await browser.remove_source(project, name, prior['hash'], prior['size'], names)
+        try:
+            await browser.remove_source(project, name, prior['hash'], prior['size'], names)
+        except RemovalNotSubmitted as exc:
+            # Only explicit evidence that Delete was never invoked permits this
+            # reset. A click timeout or a failed readback after deletion remains
+            # unresolved and must follow the normal reconciliation safeguards.
+            self.set_rollback_state(key, 'removing', 'owned')
+            if isinstance(exc.__cause__, (SharedBrowserBlocker, SignInNeeded)):
+                raise exc.__cause__
+            raise
         with self.store.connect() as db:
             updated = db.execute(
                 "UPDATE source_uploads SET status='removed',updated=? "
@@ -295,7 +304,7 @@ class HarnessJobs:
         for delay in (*publisher.RETRY_DELAYS, None):
             try:
                 return await operation(*args)
-            except UploadNotSubmitted as exc:
+            except (UploadNotSubmitted, RemovalNotSubmitted) as exc:
                 if delay is None or not publisher.temporary_failure(exc.__cause__):
                     raise
             except Exception as exc:

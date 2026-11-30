@@ -1,3 +1,12 @@
+# Browser and publishing recovery - November 30, 2026
+
+- Baseline: `60718cd`. Version 0.4.12 recovers from disconnected dedicated Chrome contexts, prevents a late close event from discarding a replacement context, and scopes a retained Storage tab to its current browser context.
+- Reproduced a removal-journal defect with isolated fixtures: a download failure before Delete was invoked left an owned Source marked as removing. Preflight failures now explicitly report that removal was not submitted and retain ownership. Failures after a Delete attempt still require normal inventory reconciliation and rollback safeguards; existing unresolved records are not cleared by this fix.
+- Regression evidence: new tests failed against the old behavior and pass with the fixes. Full Python suite: 111 passed. Electron: four tests passed. Frontend, frozen worker, and Windows package built successfully with `build-desktop.ps1 -OutputDirectory '../release/browser-recovery'`. Reviewed the mutation boundary with a separate test proving a Delete-click timeout remains uncertain.
+- Installed the tested package after the old worker became idle and shut down through its normal endpoint. Confirmed live worker version 0.4.12 and updated the existing desktop and sign-in shortcuts. Retained the prior package, archive, dedicated profile, approvals, settings, and journals.
+- Live publishing: one course published and verified three Sources before the upgrade and was skipped as current afterward; another pending course published and verified three Sources on 0.4.12. Two courses remain blocked by unresolved removal records from earlier interrupted attempts. Their staged files and rollback backups were hash-checked; private recovery details are stored locally outside Git.
+- ChatGPT requested human verification again after a fresh browser launch. The normal dedicated sign-in recovery restored the exact Storage view; this release does not bypass challenges or guarantee that ChatGPT will not request verification again. Leave worker-owned Chrome open during publishing. The next action is review or Manual upload for the two blocked courses, preserving the unresolved journals.
+
 # Repository publication completed - November 29, 2026
 
 - Baseline: `402dfdb`. GitHub Support confirmed removal of the old pull-request references and unreferenced commits. Remote ref inspection shows only the three cleaned branches; both sampled original commits are no longer available through the authenticated commits API.

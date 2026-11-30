@@ -1,5 +1,51 @@
 from onq.publisher import browser_verification_title
 
+def test_storage_retry_uses_replacement_browser_context():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from onq.publisher import Publisher, STORAGE_URL
+
+    indicator = Mock(wait_for=AsyncMock(), count=AsyncMock(return_value=1),
+                     get_attribute=AsyncMock(return_value='1 GB of 20 GB used'))
+    page = Mock(url=STORAGE_URL, title=AsyncMock(return_value='ChatGPT'),
+                close=AsyncMock())
+    page.get_by_role.side_effect = lambda role, **kwargs: (
+        indicator if role == 'progressbar' else Mock(count=AsyncMock(return_value=0)))
+    ctx = Mock(new_page=AsyncMock(return_value=page))
+    page.context = ctx
+    browsers = Mock(context=AsyncMock(return_value=ctx))
+    publisher = Publisher(None, browsers)
+    old_page = Mock(context=object(), is_closed=Mock(return_value=False))
+    publisher.storage_page = old_page
+    publisher.navigate = AsyncMock()
+    assert asyncio.run(publisher.source_limits(100))['available_bytes'] > 0
+    ctx.new_page.assert_awaited_once()
+    publisher.navigate.assert_awaited_once_with(page, STORAGE_URL, wait_until='domcontentloaded', timeout=30000)
+    old_page.title.assert_not_called()
+
+def test_delete_click_timeout_remains_uncertain():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    import pytest
+    from playwright.async_api import TimeoutError
+    from onq.publisher import Publisher, UncertainSourceOperation
+
+    project = 'https://chatgpt.com/g/g-p-example/project'
+    delete = Mock(wait_for=AsyncMock(), count=AsyncMock(return_value=1),
+                  click=AsyncMock(side_effect=TimeoutError('Delete timed out')))
+    menu = Mock(count=AsyncMock(return_value=1))
+    menu.get_by_role.return_value = delete
+    page = Mock(url=project+'?tab=sources')
+    page.get_by_role.return_value = menu
+    publisher = Publisher(None, None)
+    publisher.verify_source = AsyncMock(return_value=page)
+    publisher.source_names = AsyncMock(return_value=['old.md'])
+    publisher.source_action = AsyncMock()
+    publisher.require_chatgpt_access = AsyncMock()
+    with pytest.raises(UncertainSourceOperation):
+        asyncio.run(publisher.remove_source(project,'old.md','hash',10,['old.md']))
+    delete.click.assert_awaited_once()
+
 def test_recognizes_observed_browser_verification_without_claiming_project_access():
     assert browser_verification_title('Just a moment...')
     assert browser_verification_title('Verify you are human')

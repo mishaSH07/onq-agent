@@ -33,7 +33,7 @@ class Browsers:
         existing=self.contexts.get(service)
         if existing:
             try:
-                if existing.pages: return existing
+                if existing.pages and existing.browser and existing.browser.is_connected(): return existing
             except Exception: pass
             self.contexts.pop(service,None)
         # Headed profiles support interactive 2FA and persist sessions between runs.
@@ -53,7 +53,10 @@ class Browsers:
                 present={(c['name'],c['domain'],c['path']) for c in await ctx.cookies()}
                 await ctx.add_cookies([c for c in saved.get('cookies',[]) if (c['name'],c['domain'],c['path']) not in present])
             except Exception: pass # Sign-in is the recovery path for invalid/expired state.
-        ctx.on('close',lambda: self.contexts.pop(service,None))
+        def forget_closed_context():
+            if self.contexts.get(service) is ctx:
+                self.contexts.pop(service,None)
+        ctx.on('close',forget_closed_context)
         return ctx
 
     async def login(self,service,project_sources=None):

@@ -414,18 +414,27 @@ class HarnessJobs:
             raise ActionNeeded('The pending upload changed. Review the staged release again.')
         project = job['project']
         desired = {f['upload_name']: f for f in job['files']}
-        remaining = desired.keys() - {name}
+        records=self.store.rows('SELECT * FROM source_uploads WHERE project=?',(project,))
+        siblings={row['name']:row for row in records if row['name'] in desired and row['name']!=name}
+        for sibling,row in siblings.items():
+            file=desired[sibling]
+            if (row['course'],row['job'],row['status'],row['hash'],row['size']) not in (
+                    (course['id'],job['id'],status,file['hash'],file['size']) for status in ('owned','reconciled')):
+                raise ActionNeeded('A staged sibling has an unresolved ownership record. Review Sources.')
+        remaining=set(siblings)
         observed = set(await retry_read(browser.inspect_sources, project))
-        if observed == desired.keys():
-            await self.reconcile_release(job, course, browser)
-            return
-        if observed != remaining:
-            raise ActionNeeded('Retry needs the exact staged Sources with only the reviewed file absent.')
+        if observed not in (remaining,remaining|{name}):
+            raise ActionNeeded('Retry needs the exact inventory of previously verified staged Sources.')
         for sibling in remaining:
             file = desired[sibling]
+            self.verified_backup(siblings[sibling],sibling)
             await retry_read(browser.verify_source, project, sibling, file['hash'], file['size'])
+        if name in observed:
+            await self.reconcile_release(job, course, browser)
+            return observed
         await self.upload_staged(job['id'], course, name, browser, limits,
                                  expected_before=remaining, retry_pending=True)
+        return remaining|{name}
 
     async def publish_release(self, jid, course, browser, limits=None, *, resume=False, first=False,
                               retry_upload=None):
@@ -438,10 +447,11 @@ class HarnessJobs:
         if job.get('format') != 'compact-v1':
             raise ActionNeeded('Replacement requires a compact snapshot.')
         recovering_first = first and job.get('initial_publication')
+        retry_expected=None
         if retry_upload is not None:
             if first or not resume:
                 raise ValueError('Upload retry requires an approved replacement release.')
-            await self.retry_pending_upload(job, course, browser, limits, retry_upload)
+            retry_expected=await self.retry_pending_upload(job, course, browser, limits, retry_upload)
         if resume or recovering_first:
             try:
                 await self.reconcile_release(job, course, browser)
@@ -469,7 +479,7 @@ class HarnessJobs:
                      if recovering_first and record['job'] == jid and name in desired}
             inspect = browser.inspect_initial_sources
         before = await retry_read(inspect, project)
-        if retry_upload is not None and set(before) != desired:
+        if retry_upload is not None and set(before) != retry_expected:
             raise ActionNeeded('Sources changed after the reviewed upload. Review the project again.')
         if first and (set(before) != owned.keys() or len(before) != len(owned)):
             raise ActionNeeded(INITIAL_SOURCES_CHANGED)

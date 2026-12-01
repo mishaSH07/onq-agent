@@ -151,6 +151,52 @@ def test_compact_release_through_chrome(tmp_path, fail_before_submission):
     asyncio.run(exercise())
 
 
+def test_upload_waits_for_transfer_before_readback_or_navigation(tmp_path):
+    project='https://chatgpt.com/g/g-p-fixture/project'
+    original="""  files[file.name] = btoa(String.fromCharCode(...bytes));
+  document.querySelector('dialog').close();
+  save('upload',file.name);"""
+    delayed="""  document.querySelector('dialog').close();
+  const row=document.createElement('li');
+  const action=document.createElement('button');
+  action.setAttribute('aria-label','Actions for '+file.name);
+  const progress=document.createElement('div');
+  progress.setAttribute('role','progressbar');
+  progress.setAttribute('aria-label',file.name);
+  progress.textContent='Uploading';
+  row.append(action,progress);document.querySelector('#sources').append(row);
+  setTimeout(()=>{
+    files[file.name]=btoa(String.fromCharCode(...bytes));
+    save('upload',file.name);
+  },1000);"""
+    fixture=SOURCES_HTML.replace(original,delayed)
+    assert fixture!=SOURCES_HTML
+    path=tmp_path/'slow.pdf';path.write_bytes(b'isolated upload bytes')
+    async def exercise():
+        async with async_playwright() as pw:
+            browser=await pw.chromium.launch(channel='chrome',chromium_sandbox=True)
+            try:
+                context=await browser.new_context(accept_downloads=True,service_workers='block')
+                page=await context.new_page()
+                async def route_fixture(route):
+                    if route.request.url==sources_url(project):
+                        await route.fulfill(content_type='text/html',body=fixture)
+                    else:await route.abort()
+                await context.route('**/*',route_fixture)
+                async def dedicated(name):return SimpleNamespace(pages=[page])
+                publisher=Publisher(None,SimpleNamespace(context=dedicated))
+                readback=publisher.verify_source_on_page
+                async def checked_readback(*args):
+                    assert await page.get_by_role('progressbar',name=path.name,exact=True).count()==0, 'Upload still active before readback'
+                    await readback(*args)
+                publisher.verify_source_on_page=checked_readback
+                await publisher.upload_source(project,path,sha256(path.read_bytes()).hexdigest(),path.stat().st_size,
+                    {'max_files':4,'max_file_bytes':100000,'available_bytes':100000})
+                assert set(await publisher.inspect_sources(project))=={'unrelated.pdf',path.name}
+            finally:await browser.close()
+    asyncio.run(exercise())
+
+
 def test_source_readback_waits_for_rows_after_sources_control_is_ready():
     try:
         chrome_executable()

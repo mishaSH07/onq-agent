@@ -428,6 +428,14 @@ class Publisher:
             await page.get_by_role('button', name='Actions for ' + name, exact=True).wait_for(
                 state='visible', timeout=45000
             )
+            # ChatGPT renders an optimistic Source row while bytes are still
+            # transferring. Its menu only offers Remove until upload completes.
+            # Reading or reopening too early can cancel that live transfer.
+            action=page.get_by_role('button',name='Actions for '+name,exact=True)
+            row=page.get_by_role('listitem').filter(has=action)
+            await row.get_by_role('progressbar',name=name,exact=True).wait_for(state='hidden',timeout=300000)
+            if page.url!=destination:
+                raise ActionNeeded('The exact Sources destination changed during upload.')
         except UploadNotSubmitted:
             raise
         except (ActionNeeded, PlaywrightError) as exc:

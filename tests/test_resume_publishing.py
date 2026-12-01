@@ -223,6 +223,46 @@ def test_explicit_retry_resolves_only_the_exact_pending_upload(setup, monkeypatc
     ]
 
 
+@pytest.mark.parametrize('late', [False, True])
+@pytest.mark.parametrize('change', ['clean','extra','missing','bytes'])
+def test_reviewed_retry_finishes_a_partially_uploaded_bundle(setup, monkeypatch, late, change):
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from onq import publisher
+    store,(course,*_),service,browser=setup
+    pdf=BytesIO();writer=PdfWriter();writer.add_blank_page(100,100);writer.write(pdf)
+    for category in ('lectures','assignments'):
+        store.ingest(course,category,category,'https://example.test/'+category,
+                     pdf.getvalue(),category+'.pdf',category)
+    job=stage(store,course);assert len(job['files'])==3
+    harness=HarnessJobs(store);first,pending,*_=job['files']
+    browser.files[job['project']]={}
+    asyncio.run(harness.upload_staged(job['id'],course,first['upload_name'],browser,LIMITS))
+    browser.uncertain='absent'
+    with pytest.raises(publisher.UncertainSourceOperation):
+        asyncio.run(harness.upload_staged(job['id'],course,pending['upload_name'],browser,LIMITS))
+    browser.uncertain=None
+    if late:
+        browser.files[job['project']][pending['upload_name']]=(store.root/job['path']/pending['upload_name']).read_bytes()
+    if change=='extra':browser.files[job['project']]['unrelated.pdf']=b'leave intact'
+    if change=='missing':del browser.files[job['project']][first['upload_name']]
+    if change=='bytes':browser.files[job['project']][first['upload_name']]=b'changed'
+    before=list(browser.writes)
+    async def retry():
+        service.start_retry_upload(course,job['project'],job['id'],pending['upload_name'])
+        await service.task
+    asyncio.run(retry())
+    if change!='clean':
+        assert harness.get(job['id'])['status']!='verified'
+        assert browser.writes==before
+        return
+    assert harness.get(job['id'])['status']=='verified'
+    assert set(browser.files[job['project']])=={f['upload_name'] for f in job['files']}
+    assert browser.writes.count(('upload',job['project'],first['upload_name']))==1
+    assert browser.writes.count(('upload',job['project'],pending['upload_name']))==(1 if late else 2)
+    assert not [op for op in browser.writes if op[0]=='remove']
+
+
 def test_temporary_reads_back_off_without_repeating_writes(setup, monkeypatch):
     from playwright.async_api import Error as ChromeError
     from onq import publisher

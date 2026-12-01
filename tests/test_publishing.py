@@ -223,6 +223,7 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
     locator.click = AsyncMock()
     locator.wait_for = AsyncMock()
     locator.get_by_role.return_value = locator
+    locator.filter.return_value = locator
     chooser = MagicMock(set_files=AsyncMock())
     async def chosen():
         return chooser
@@ -271,6 +272,18 @@ def test_inline_upload_refuses_existing_name_and_verifies_readback(tmp_path):
         asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
     assert chooser.set_files.await_count == 5
     assert publisher.verify_source.await_count == 3
+
+    # A transfer timeout must preserve the uncertain upload without reopening
+    # the page or trying to download an unfinished Source.
+    progress=MagicMock(wait_for=AsyncMock(side_effect=TimeoutError('transfer still active')))
+    locator.get_by_role.side_effect=lambda role,**kwargs: progress if role=='progressbar' else locator
+    publisher.verify_source_on_page.reset_mock()
+    publisher.confirm_source_inventory.reset_mock()
+    with pytest.raises(ActionNeeded,match='outcome is uncertain'):
+        asyncio.run(publisher.upload_source(project,path,digest(data),len(data),limits))
+    publisher.verify_source_on_page.assert_not_awaited()
+    publisher.confirm_source_inventory.assert_not_awaited()
+    progress.wait_for.assert_awaited_once_with(state='hidden',timeout=300000)
 
 def test_storage_headroom_is_conservative_and_rejects_unknown_format():
     import pytest

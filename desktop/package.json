@@ -1,6 +1,6 @@
 {
   "name": "onq-agent-desktop",
-  "version": "0.4.14",
+  "version": "0.4.16",
   "private": true,
   "main": "main.cjs",
   "scripts": {

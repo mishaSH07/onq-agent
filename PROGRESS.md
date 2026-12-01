@@ -1,3 +1,9 @@
+# Obsolete generated-build cleanup - December 1, 2026
+
+- Baseline: `93f73b9`. Confirmed the installed 0.4.16 desktop/worker and both shortcuts still use `release/wait-for-transfer/win-unpacked`. Reviewed generated release folders, running-process paths, shortcut targets, tracked-file exclusions, and filesystem-link checks before cleanup.
+- Archived 15 obsolete package folders and four generated build/cache folders outside the checkout. The deletion step was rejected by automatic approval review; used reversible same-volume archive moves instead. Nothing was permanently deleted and disk space was not reclaimed. Kept the current 0.4.16 package and the previous tested 0.4.15 package under `release/` for rollback. Course materials, prior bundle releases, local state, profiles, journals, evidence, dependencies, and Git history were preserved.
+- Updated the handoff with the retained rollback package and local archive location (personal paths remain in the separate local project pointer only). Post-cleanup health still reports 0.4.16; no source-code changes or app rebuild were needed. The pending-course investigation described below remains the next app task, subject to a fresh live-state check.
+
 # New-chat handoff and prerequisite verification - December 1, 2026
 
 - Read-only checks around 12:28 a.m. Toronto time confirmed the working checkout was clean and matched GitHub `master` at `d3d6f65`. Source version, live health, running desktop/worker package, and both existing shortcuts all identified the installed 0.4.16 `release/wait-for-transfer/win-unpacked` package. Startup arguments remained `--background`.

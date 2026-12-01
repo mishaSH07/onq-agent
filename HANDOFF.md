@@ -17,7 +17,7 @@ Before continuing, check Git status, fetch the remote, compare `HEAD` with `orig
 - Both the existing desktop shortcut and Windows startup shortcut point to this package. The startup shortcut retains `--background`.
 - Health/dashboard: `http://127.0.0.1:8765`. At this checkpoint the worker was idle.
 - Source, installed package, and live state are separate. Editing source or pushing GitHub does not update the installed worker.
-- Prior packages remain available for rollback. Before upgrading, wait for idle and use the normal local shutdown action. Preserve the worker lock, archive, profile, approvals, settings, and upload/removal journals.
+- The previous tested 0.4.15 package remains at `release/retry-partial-upload/win-unpacked` for rollback. Obsolete older packages and temporary build/cache folders were moved to a separate local build archive during the December 1 cleanup; they were not permanently deleted. Only the current and rollback packages remain under `release/`. Before upgrading, wait for idle and use the normal local shutdown action. Preserve the worker lock, course archive, profile, approvals, settings, and upload/removal journals.
 
 ## Latest live publishing state
 

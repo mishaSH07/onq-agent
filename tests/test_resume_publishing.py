@@ -372,6 +372,26 @@ def test_dashboard_resume_publishing_uses_isolated_fixtures(setup, monkeypatch):
                 ('upload', third['project'], pending_name),
                 ('upload', third['project'], pending_name),
             ]
+            replacement=stage(store,third,b'# Fresh dated replacement')
+            harness=HarnessJobs(store)
+            remove=browser.remove_source
+            from onq.publisher import UncertainSourceOperation
+            browser.remove_source=AsyncMock(side_effect=UncertainSourceOperation('outcome unknown'))
+            with pytest.raises(UncertainSourceOperation):
+                client.portal.call(harness.remove_staged,replacement['id'],third,pending_name,browser,LIMITS)
+            browser.remove_source=remove
+            writes_before=list(browser.writes)
+            removal=page.get_by_role('button',name='Review pending removal',exact=True)
+            expect(removal).to_be_enabled(timeout=10000)
+            removal.click()
+            recovery=page.get_by_role('dialog',name='Confirm replacement recovery')
+            expect(recovery.get_by_text(third['project'],exact=True)).to_be_visible()
+            expect(recovery.get_by_text(pending_name,exact=True)).to_be_visible()
+            assert browser.writes==writes_before
+            recovery.get_by_role('button',name='Confirm recovery and publish').click()
+            expect(removal).to_have_count(0,timeout=10000)
+            assert harness.get(replacement['id'])['status']=='verified'
+            assert store.rows("SELECT key FROM settings WHERE key LIKE 'removal_review_%'")
         finally:
             release.set()
             chrome.close()

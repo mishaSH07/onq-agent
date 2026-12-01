@@ -6,7 +6,8 @@ import {api} from './api';
 import {HandoffPanel} from './HandoffPanel';
 
 type Schedule={kind:string,time:string,weekday:number,hours:number,timezone:string};
-type Publishing={destination?:string|null,staged_job?:string|null,retry_upload?:string|null,eligible:boolean,automatic:boolean,pilot_available:boolean,pilot_upload?:{name:string,status:string}|null,local_release:string|null,verified_release:string|null,last_verified:string|null,staged_count:number|null,pending_release:boolean};
+type RemovalReview={name:string,operation:string,updated:string,project:string,job:string,release:string};
+type Publishing={destination?:string|null,staged_job?:string|null,retry_upload?:string|null,retry_removal?:Pick<RemovalReview,'name'|'operation'|'updated'>|null,eligible:boolean,automatic:boolean,pilot_available:boolean,pilot_upload?:{name:string,status:string}|null,local_release:string|null,verified_release:string|null,last_verified:string|null,staged_count:number|null,pending_release:boolean};
 type Course={publishing?:Publishing,handoff?:{pending:number,total:number,reported:number,removal_pending:number},id:string,name:string,semester:string,enabled:boolean,org_id:string,project:string,schedule:Schedule|null,next_run:string|null,last_check:string|null,local_status:string,cloud_status:string,new_count:number};
 type Run={id:string,course:string,stage:string,status:string,message:string,started:string,changed:number};
 type HarnessJob={id:string,course_name:string,status:string,trigger:string,created:string,error:string};
@@ -38,6 +39,7 @@ function projectStatus(c:Course){
  return c.publishing.local_release?'Pending publication':'Build bundles first';
 }
 function App(){
+ const [removalReview,setRemovalReview]=useState<{id:string,courseName:string,approval:RemovalReview}|null>(null);
  const [state,setState]=useState<State|null>(null),[page,setPage]=useState(location.hash==='#activity'?'Activity':'Overview'),[query,setQuery]=useState(''),[term,setTerm]=useState('Selected courses');
  const [uploadCourse,setUploadCourse]=useState<Course|null>(null);
  const [publishReview,setPublishReview]=useState<{id:string,name:string,project:string,job:string,count:number,retryFile?:string}|null>(null);
@@ -148,6 +150,12 @@ function App(){
       count:publishing.staged_count??0,retryFile:publishing.retry_upload??undefined
      });
     }}>Review pending upload</button>}
+    {publishing?.retry_removal&&<button disabled={busy} onClick={()=>action(async()=>{
+     const approval:RemovalReview&{queued?:boolean}=await api(`/courses/${c.id}/chatgpt/review-removal`,'POST',{
+      ...publishing.retry_removal,project:publishing.destination,job:publishing.staged_job});
+     const {queued:_,...reviewed}=approval;
+     setRemovalReview({id:c.id,courseName:c.name,approval:reviewed});
+    },'The original file and project inventory were verified. Confirm before retrying replacement.')}>Review pending removal</button>}
     <button disabled={busy||!c.publishing?.eligible||!c.publishing.local_release} onClick={()=>run('publish',c)}>Publish now</button>
     <label className="check-label"><input type="checkbox" checked={!!c.publishing?.automatic} disabled={busy||!c.publishing?.eligible} onChange={e=>action(()=>api(`/courses/${c.id}/chatgpt/automatic`,'PATCH',{enabled:e.target.checked}))}/> Publish after sync</label>
     <button disabled={busy} onClick={()=>action(()=>api(`/courses/${c.id}/chatgpt/login`,'POST'),'Sign in in dedicated Chrome, then use its menu to exit before checking Sources.')}>Open dedicated Chrome</button>
@@ -167,6 +175,18 @@ function App(){
  {page==='Overview'&&<section className="panel"><h2>Latest activity</h2><p>{state.totals?.files??'—'} source files collected · {state.totals?.versions??'—'} preserved versions</p>{state.runs.slice(0,3).map(r=><div className="list-row" key={r.id}><div><b>{state.courses.find(c=>c.id===r.course)?.name||'Workspace'} · {r.stage}</b><small>{date(r.started)} · {r.changed} new/revised originals</small><p>{r.message}</p></div><Badge value={r.status}/></div>)}<button onClick={()=>setPage('Activity')}>View full activity</button></section>}
  <footer><span><ShieldCheck size={14}/> Your originals stay yours.</span><span>OnQ Agent · Local workspace</span></footer></div></main>
  {uploadCourse&&<HandoffPanel course={uploadCourse} close={()=>setUploadCourse(null)} onUpdate={refresh}/>}
+ {removalReview&&<div className="overlay"><section className="modal" role="dialog" aria-modal="true" aria-label="Confirm replacement recovery">
+  <h2>Review pending removal</h2><p><strong>{removalReview.courseName}</strong></p>
+  <p style={{overflowWrap:'anywhere'}}>{removalReview.approval.project}</p>
+  <p>The original Source <strong>{removalReview.approval.name}</strong> is still present and matches its preserved backup. The project inventory was checked.</p>
+  <p>Confirm a fresh attempt to replace the old app files with the current staged bundle. The app will check the inventory and original file again before continuing. The earlier removal record and backup are retained.</p>
+  <div className="modal-actions"><button disabled={busy} onClick={()=>setRemovalReview(null)}>Cancel</button>
+   <button className="primary" disabled={busy} onClick={()=>action(async()=>{
+    await api(`/courses/${removalReview.id}/chatgpt/confirm-removal-review`,'POST',{...removalReview.approval,confirmed:true});
+    setRemovalReview(null);
+   },'Recovery confirmed. Publishing the current bundle.')}>Confirm recovery and publish</button>
+  </div>
+ </section></div>}
  {publishReview&&<div className="overlay"><section className="modal" role="dialog" aria-modal="true" aria-label={publishReview.retryFile?'Confirm upload retry':'Confirm first publication'} onKeyDown={e=>{if(e.key==='Escape')setPublishReview(null);}}>
   <h2>{publishReview.retryFile?'Review pending upload':'Verify and publish'}</h2>
   <p><strong>{publishReview.name}</strong></p>

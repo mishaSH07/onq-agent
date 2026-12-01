@@ -42,7 +42,7 @@ def test_modified_bundle_never_becomes_executable_job(prepared):
     with pytest.raises(ValueError,match='hash'):h.enqueue(c,'manual')
     assert h.list()==[]
 
-def test_manual_and_scheduled_sync_enqueue_same_durable_job(prepared):
+def test_successful_sync_refreshes_bundle_names_without_changing_originals(prepared):
     store,c,h=prepared
     from onq.service import Service
     service=Service(store)
@@ -50,9 +50,14 @@ def test_manual_and_scheduled_sync_enqueue_same_durable_job(prepared):
     service.collector.collect=collected
     asyncio.run(service.run([c['id']],'sync'))
     assert len(h.list())==1
+    first=h.list()[0]
+    versions=store.rows('SELECT * FROM versions')
     asyncio.run(service.run([c['id']],'sync'))
-    assert len(h.list())==1
+    assert len(h.list())==2
     assert h.list()[0]['status']=='waiting-configuration'
+    assert h.list()[0]['release']!=first['release']
+    assert h.list()[0]['files'][0]['upload_name']!=first['files'][0]['upload_name']
+    assert store.rows('SELECT * FROM versions')==versions
 
 
 def test_tampered_snapshot_and_stale_destination_fail_preflight(prepared):
@@ -302,6 +307,41 @@ def test_removal_recovery_restores_backup_after_restart_and_refuses_duplicate(pr
     assert asyncio.run(restarted.restore_staged(replacement['id'],course,name,browser,limits)) == expected
     assert browser.upload_source.await_count == 2
     assert store.latest(course['id'])['cloud_status']=='pending'
+
+
+def test_reviewed_removal_retry_requires_unchanged_inventory_bytes_and_operation(prepared):
+    from unittest.mock import AsyncMock, Mock
+    from onq.browser import ActionNeeded
+    store,course,harness=prepared
+    original=harness.enqueue(course);name=original['files'][0]['upload_name']
+    limits={'max_files':4,'max_file_bytes':100000,'available_bytes':100000}
+    browser=Mock(inspect_sources=AsyncMock(return_value=[]), upload_source=AsyncMock(),
+                 remove_source=AsyncMock(side_effect=ActionNeeded('uncertain')),verify_source=AsyncMock())
+    asyncio.run(harness.upload_staged(original['id'],course,name,browser,limits))
+    store.ingest(course,'one','Lecture','https://example.test/one',b'revised','lesson.md','lectures')
+    build(store,course);job=harness.enqueue(course)
+    browser.inspect_sources.return_value=[name]
+    with pytest.raises(ActionNeeded):
+        asyncio.run(harness.remove_staged(job['id'],course,name,browser,limits))
+    pending=harness.pending_removal(job)
+    approval=asyncio.run(harness.review_removal(job['id'],course,browser,pending))
+    assert store.rows('SELECT status FROM source_uploads')==[{'status':'removing'}]
+    browser.inspect_sources.return_value=[name,'unrelated.pdf']
+    with pytest.raises(ActionNeeded,match='inventory'):
+        asyncio.run(harness.confirm_removal_review(job['id'],course,browser,approval))
+    browser.inspect_sources.return_value=[name]
+    browser.verify_source.side_effect=ActionNeeded('bytes differ')
+    with pytest.raises(ActionNeeded,match='bytes differ'):
+        asyncio.run(harness.confirm_removal_review(job['id'],course,browser,approval))
+    browser.verify_source.side_effect=None
+    with pytest.raises(ActionNeeded,match='changed'):
+        asyncio.run(harness.confirm_removal_review(job['id'],course,browser,{**approval,'operation':'wrong'}))
+    asyncio.run(harness.confirm_removal_review(job['id'],course,browser,approval))
+    assert store.rows('SELECT status FROM source_uploads')==[{'status':'owned'}]
+    assert store.rows('SELECT * FROM source_removals')
+    assert store.rows("SELECT key FROM settings WHERE key LIKE 'removal_review_%'")
+    browser.remove_source.assert_awaited_once()
+    assert harness.pending_removal(job) is None
 
 @pytest.mark.parametrize('fail',[False,True])
 def test_release_executor_replaces_or_restores_verified_sources(prepared,fail):
@@ -599,7 +639,7 @@ def test_approved_migration_keeps_original_backup_and_verifies_result(prepared, 
         assert (folder / entry['file']).read_bytes() == originals[entry['name']]
 
 
-def test_publish_names_keep_unchanged_sources_and_stamp_new_bytes(prepared, monkeypatch):
+def test_publish_names_stamp_all_sources_in_new_release_and_preserve_retry_names(prepared, monkeypatch):
     from onq import harness_jobs
 
     store, course, harness = prepared
@@ -624,7 +664,7 @@ def test_publish_names_keep_unchanged_sources_and_stamp_new_bytes(prepared, monk
                   ('2026-11-13T15:30:00.000001+00:00', store.latest(course['id'])['id']))
     next_job = harness.enqueue(course)
     next_names = {file['name']: file['upload_name'] for file in next_job['files']}
-    assert next_names['lectures-and-info.pdf'] == first_names['lectures-and-info.pdf']
+    assert next_names['lectures-and-info.pdf'] == 'CISC204-11-13-2026-10.30AM-lectures-and-info.pdf'
     assert next_names['master.md'] == 'CISC204-11-13-2026-10.30AM-master.md'
 
     # Repairing a damaged snapshot preserves the names already in its journal.

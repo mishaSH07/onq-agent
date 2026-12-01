@@ -1,3 +1,10 @@
+# Whole-bundle filename refresh prepared - November 30, 2026
+
+- Baseline: `6336e86`. Version 0.4.13 applies the course/date/time filename format to every file in a fresh release, including unchanged PDF bytes. Every successful collection now creates a fresh release; retrying or repairing that same staged release retains its names and journal bindings. The bundle fingerprint version was advanced so existing bundles can be refreshed without recollecting originals.
+- Added an explicit pending-removal review and confirmation flow. It checks the current staged job, approved project, intact backup, exact original inventory, and downloaded bytes. Confirmation repeats those checks, conditionally restores prior ownership for a fresh authorized replacement attempt, and archives the original upload/removal records in a separate review audit. It does not infer success from an uncertain removal, adopt unrelated files, or discard backups.
+- Regression checks demonstrated the old naming behavior and missing refresh support before implementation. Validation: 113 Python tests passed, including an isolated Chrome dashboard recovery confirmation test; four Electron tests passed; frontend, worker freeze, and Windows package succeeded at `release/consistent-bundle-names/win-unpacked`.
+- This package is prepared but not yet installed. An active collection holds the live worker lock. Next: install when idle or after an explicitly approved interruption, rebuild and stage all four current bundles, review the two interrupted removals, then publish and verify the exact new filenames and downloaded bytes. No claim of live renaming has been made at this checkpoint.
+
 # Browser and publishing recovery - November 30, 2026
 
 - Baseline: `60718cd`. Version 0.4.12 recovers from disconnected dedicated Chrome contexts, prevents a late close event from discarding a replacement context, and scopes a retained Storage tab to its current browser context.

@@ -260,7 +260,7 @@ class Service:
                         changed,problems=await self.collector.collect(c)
                     if mode in ('sync','build'):
                         self.active={'course':c['name'],'stage':'Building bundles'}
-                        release,_=await asyncio.to_thread(build,self.store,c)
+                        release,_=await asyncio.to_thread(build,self.store,c,refresh=mode=='sync')
                         local_ok=True
                         self.store.update_course(c['id'],last_check=now(),new_count=changed,
                             local_status='Updated with coverage notes' if problems else 'Up to date',cloud_status='Pending upload')

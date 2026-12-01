@@ -45,12 +45,12 @@ def fenced(text):
     fence='`'*n
     return f'{fence}\n{text}\n{fence}'
 
-def build(store,c):
+def build(store,c,*,refresh=False):
     items=store.items(c['id'])
-    fingerprint=digest(json.dumps({'v':4,'course':[c['name'],c['semester']], 'items':[(i['id'],i['current_hash'],i['category'],i['status'],i['note']) for i in items],
+    fingerprint=digest(json.dumps({'v':5,'course':[c['name'],c['semester']], 'items':[(i['id'],i['current_hash'],i['category'],i['status'],i['note']) for i in items],
         'limits':[store.setting('max_pdf_mb'),store.setting('max_pdf_pages')]},sort_keys=True).encode())
     previous=store.latest(c['id'])
-    if previous and previous['fingerprint']==fingerprint:
+    if previous and previous['fingerprint']==fingerprint and not refresh:
         return previous,False
     release=uuid.uuid4().hex
     folder=Path('Project Bundles')/safe(c['semester'])/(safe(c['name'])+'-'+c['id'][:6])/release

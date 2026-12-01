@@ -29,12 +29,13 @@ While the batch runs, the worker opens or reuses dedicated Chrome windows and pa
 - **Resume publishing** sends already staged, current releases for eligible courses. It processes one course at a time and skips verified releases. After reconnecting ChatGPT, click it to publish pending bundles without collecting again.
 - If a replacement upload is still pending and only that file is missing from its staged Sources, **Review pending upload** lets you confirm one retry for the exact saved project and filename. If the file has appeared, the agent verifies its bytes.
 - **Publish now** runs publishing for an individual eligible course. **Publish after sync** lets scheduled and manual syncs publish new releases automatically.
+- **Review pending removal** checks a still-present original file against its preserved backup and the exact project inventory. After reviewing the course, project, and filename, **Confirm recovery and publish** authorizes a fresh replacement attempt. The app repeats those checks and retains the earlier journal and backup. If the inventory or bytes differ, manual review is required.
 - The agent verifies the project destination, file and storage limits, final Sources inventory, and downloaded file bytes. It only removes verified app-owned files and keeps rollback copies. If the result of an upload or removal is uncertain, it checks its journal and the project before proceeding.
 - The manual fallback is **Ready for ChatGPT → Manual upload**. Prepare the files, open the upload folder and project, and confirm the uploads you completed. Manual confirmations are shown separately from verified releases.
 
 ## Local files and privacy
 
-New originals use their Toronto collection time in the filename. New or changed ChatGPT bundle files use the course code and Toronto release time, such as `CISC235-11-24-2026-7.05AM-master.md`. Releases within the same minute use a numbered suffix when needed. When a file is unchanged, it keeps its existing name.
+New originals use their Toronto collection time in the filename. Every successful sync creates a fresh bundle release, and all of its ChatGPT files use the course code and that release's Toronto date and time, such as `CISC235-11-24-2026-7.05AM-master.md`. Unchanged files receive the same fresh release timestamp. Releases within the same minute use a numbered suffix when needed. Retrying or repairing the same staged release keeps its filenames so unfinished uploads remain recoverable. The date describes the bundle refresh, even when the source contents are unchanged.
 
 The default archive is the Windows Documents folder under `onQ Library`. Existing installs keep their configured archive and their metadata, run history, and dedicated Chrome profiles in `%LOCALAPPDATA%\onQ Library`. The older folder name is retained for compatibility. The package and dashboard use the OnQ Agent name.
 

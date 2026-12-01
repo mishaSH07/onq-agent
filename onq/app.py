@@ -84,6 +84,8 @@ def publishing_state(c, jobs):
             'pilot_upload': pilot_upload_status(store) if project == PILOT_PROJECT else None,
             'retry_upload': HarnessJobs(store).pending_upload(staged)
                 if staged and eligible and c['enabled'] and staged['status'] != 'verified' else None,
+            'retry_removal': HarnessJobs(store).pending_removal(staged)
+                if staged and eligible and c['enabled'] and staged['status'] != 'verified' else None,
             'verified_release': verified['release'] if verified else None,
             'last_verified': verified['updated'] if verified else None,
             'staged_count': len(staged['files']) if staged and isinstance(staged.get('files'), list) else None,
@@ -149,6 +151,31 @@ async def retry_chatgpt_upload(cid, request: Request):
         raise ValueError('Confirm the exact project, staged release, and pending filename.')
     service.start_retry_upload(course(cid), data['project'], data['job'], data['name'])
     return {'queued': True}
+
+
+@app.post('/api/courses/{cid}/chatgpt/review-removal')
+@app.post('/api/courses/{cid}/chatgpt/confirm-removal-review')
+async def review_chatgpt_removal(cid, request: Request):
+    data=await request.json()
+    required=('project','job','name','operation','updated')
+    if not isinstance(data,dict) or any(not isinstance(data.get(k),str) or not data[k] for k in required):
+        raise ValueError('Review the exact project, staged bundle, and unfinished removal.')
+    confirming=request.url.path.endswith('/confirm-removal-review')
+    if confirming and data.pop('confirmed',None) is not True:
+        raise ValueError('Confirm the reviewed replacement retry.')
+    idle()
+    saved=course(cid)
+    if not saved['enabled'] or not service.publishing_verified(saved) or project_url(saved['project'])!=data['project']:
+        raise ActionNeeded('The approved course or project changed. Review it again.')
+    async with service.lock:
+        harness=HarnessJobs(store)
+        if confirming:
+            reviewed=await harness.confirm_removal_review(data['job'],saved,service.publisher,data)
+        else:
+            reviewed=await harness.review_removal(data['job'],saved,service.publisher,data)
+    if confirming:
+        service.start([cid],'publish')
+    return {**reviewed,'queued':confirming}
 
 
 @app.patch('/api/courses/{cid}/chatgpt/automatic')

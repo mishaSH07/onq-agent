@@ -30,6 +30,18 @@ def test_immutable_revisions_and_duplicate_names(store):
     assert { (store.root/v['path']).read_bytes() for v in versions}=={b'old',b'new',b'other'}
     assert len(set(v['path'] for v in versions))==3
 
+
+def test_refresh_release_preserves_originals_and_old_bundle(store):
+    c=store.courses()[0]
+    store.ingest(c,'one','Lecture','https://example.test/one',b'notes','lesson.md','lectures')
+    first,_=build(store,c)
+    versions=store.rows('SELECT * FROM versions')
+    second,changed=build(store,c,refresh=True)
+    assert changed and first['id']!=second['id']
+    assert (store.root/first['path']/'manifest.json').is_file()
+    assert store.rows('SELECT * FROM versions')==versions
+    assert build(store,c)[0]['id']==second['id']
+
 def test_bundle_idempotency_splitting_mapping_and_history(store):
     c=store.courses()[0]; store.set_setting('max_pdf_pages',2)
     store.ingest(c,'content:one','Lecture','https://example.test/1',pdf(3),'lecture.pdf','lectures')

@@ -324,6 +324,63 @@ class HarnessJobs:
                         await asyncio.sleep(read_delay)
             await asyncio.sleep(delay)
 
+    def pending_removal(self, job):
+        rows=self.store.rows(
+            "SELECT u.name,u.course,u.status,u.updated,r.replacement_job AS operation,r.baseline "
+            "FROM source_uploads u LEFT JOIN source_removals r ON u.project=r.project AND u.name=r.name "
+            "WHERE u.project=? AND u.status IN ('pending','removing','restoring')", (job['project'],))
+        if len(rows)!=1:
+            return None
+        row=rows[0]
+        if (row['status']!='removing' or row['course']!=job['course'] or not row['operation']
+                or row['name'] in {f['upload_name'] for f in job['files']}):
+            return None
+        return {key:row[key] for key in ('name','operation','updated')}
+
+    async def review_removal(self, jid, course, browser, expected):
+        job=self.validate(jid,course)
+        pending=self.pending_removal(job)
+        if not pending or any(expected.get(key)!=value for key,value in pending.items()):
+            raise ActionNeeded('The unfinished removal changed. Review it again.')
+        row,=self.store.rows(
+            'SELECT u.*,r.baseline FROM source_uploads u JOIN source_removals r '
+            'ON u.project=r.project AND u.name=r.name WHERE u.project=? AND u.name=? AND u.course=?',
+            (job['project'],pending['name'],course['id']))
+        self.verified_backup(row,row['name'])
+        baseline=json.loads(row['baseline'])
+        if (not isinstance(baseline,list) or not all(isinstance(name,str) and name for name in baseline)
+                or len(baseline)!=len(set(baseline))
+                or row['name'] not in baseline):
+            raise ActionNeeded('The removal inventory needs manual review.')
+        if set(await retry_read(browser.inspect_sources,job['project']))!=set(baseline):
+            raise ActionNeeded('The project inventory differs from the unfinished removal. Review Sources manually.')
+        await retry_read(browser.verify_source,job['project'],row['name'],row['hash'],row['size'])
+        if set(await retry_read(browser.inspect_sources,job['project']))!=set(baseline):
+            raise ActionNeeded('The project inventory changed during review.')
+        return {**pending,'project':job['project'],'job':jid,'release':job['release']}
+
+    async def confirm_removal_review(self, jid, course, browser, approval):
+        # Explicit confirmation authorizes a fresh replacement attempt, never an
+        # inference that the earlier delete failed. Recheck inventory and bytes.
+        reviewed=await self.review_removal(jid,course,browser,approval)
+        if reviewed!=approval:
+            raise ActionNeeded('The approved removal review changed. Review it again.')
+        with self.store.connect() as db:
+            previous_upload=dict(db.execute('SELECT * FROM source_uploads WHERE project=? AND name=?',
+                                           (reviewed['project'],reviewed['name'])).fetchone())
+            previous_removal=dict(db.execute('SELECT * FROM source_removals WHERE project=? AND name=?',
+                                            (reviewed['project'],reviewed['name'])).fetchone())
+            updated=db.execute(
+                "UPDATE source_uploads SET status='owned',updated=? "
+                "WHERE project=? AND name=? AND course=? AND status='removing' AND updated=?",
+                (now(),reviewed['project'],reviewed['name'],course['id'],reviewed['updated'])).rowcount
+            if updated!=1:
+                raise ActionNeeded('The removal record changed during confirmation.')
+            db.execute('INSERT INTO settings VALUES (?,?)',
+                       ('removal_review_'+uuid.uuid4().hex,json.dumps({**reviewed,'confirmed':now(),
+                        'previous_upload':previous_upload,'previous_removal':previous_removal})))
+        return reviewed
+
     def pending_upload(self, job):
         rows = self.store.rows(
             "SELECT name,job,status FROM source_uploads "
@@ -470,8 +527,9 @@ class HarnessJobs:
                 db.execute('UPDATE courses SET data=? WHERE id=?', (json.dumps(current), current['id']))
         return len(expected)
 
-    def snapshot(self, c, release, previous_files=()):
-        # Preserve existing names for identical bytes, including legacy names.
+    def snapshot(self, c, release, previous_files=(), *, preserve_names=False):
+        # New releases stamp the whole bundle. Repairs of the same staged job
+        # must retain names already bound to its upload and rollback journals.
         prior_names = {(f['name'], f['hash'], f['size']): f['upload_name']
                        for f in previous_files if f.get('upload_name')}
         local_time = datetime.fromisoformat(release['created']).astimezone(ZoneInfo('America/Toronto'))
@@ -494,7 +552,7 @@ class HarnessJobs:
             staging.mkdir()
             for name, data in sources:
                 sha = digest(data)
-                upload_name = prior_names.get((name, sha, len(data)))
+                upload_name = prior_names.get((name, sha, len(data))) if preserve_names else None
                 if upload_name is None:
                     upload_name = f'{prefix}-{stamp}-{name}'
                     revision = 2
@@ -528,7 +586,7 @@ class HarnessJobs:
                         raise ValueError('Prepare a compact snapshot of the existing release.')
                 except (ValueError,OSError):
                     previous = json.loads(row['data'])
-                    payload = self.snapshot(c, release, previous.get('files', ()))
+                    payload = self.snapshot(c, release, previous.get('files', ()), preserve_names=True)
                     if previous.get('initial_publication'):
                         payload['initial_publication'] = 1
                     payload['previous_paths']=previous.get('previous_paths',[])+[previous['path']]

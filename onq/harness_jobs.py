@@ -352,12 +352,28 @@ class HarnessJobs:
                 or len(baseline)!=len(set(baseline))
                 or row['name'] not in baseline):
             raise ActionNeeded('The removal inventory needs manual review.')
-        if set(await retry_read(browser.inspect_sources,job['project']))!=set(baseline):
+        current=set(await retry_read(browser.inspect_sources,job['project']))
+        if not set(baseline)<=current:
             raise ActionNeeded('The project inventory differs from the unfinished removal. Review Sources manually.')
+        if 'inventory' in expected and expected['inventory']!=sorted(current):
+            raise ActionNeeded('The reviewed project inventory changed. Review it again.')
+        # A previous rollback can restore a sibling after this removal's
+        # baseline was recorded. Accept only independently owned originals
+        # with intact backups and matching downloaded bytes; never adopt extras.
+        owned={r['name']:r for r in self.store.rows(
+            "SELECT * FROM source_uploads WHERE project=? AND course=? AND status='owned'",
+            (job['project'],course['id']))}
+        extras=current-set(baseline)
+        if not extras<=owned.keys():
+            raise ActionNeeded('The project inventory includes files without verified app ownership. Review Sources manually.')
         await retry_read(browser.verify_source,job['project'],row['name'],row['hash'],row['size'])
-        if set(await retry_read(browser.inspect_sources,job['project']))!=set(baseline):
+        for name in sorted(extras):
+            sibling=owned[name]
+            self.verified_backup(sibling,name)
+            await retry_read(browser.verify_source,job['project'],name,sibling['hash'],sibling['size'])
+        if set(await retry_read(browser.inspect_sources,job['project']))!=current:
             raise ActionNeeded('The project inventory changed during review.')
-        return {**pending,'project':job['project'],'job':jid,'release':job['release']}
+        return {**pending,'project':job['project'],'job':jid,'release':job['release'],'inventory':sorted(current)}
 
     async def confirm_removal_review(self, jid, course, browser, approval):
         # Explicit confirmation authorizes a fresh replacement attempt, never an

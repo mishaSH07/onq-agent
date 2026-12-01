@@ -336,8 +336,34 @@ def test_reviewed_removal_retry_requires_unchanged_inventory_bytes_and_operation
     browser.verify_source.side_effect=None
     with pytest.raises(ActionNeeded,match='changed'):
         asyncio.run(harness.confirm_removal_review(job['id'],course,browser,{**approval,'operation':'wrong'}))
+    # A restored app-owned sibling may appear after the interrupted baseline.
+    # Its backup and remote bytes must be checked, and the exact expanded
+    # inventory must receive a fresh review before confirmation.
+    prior=store.rows('SELECT * FROM source_uploads')[0]
+    backup=store.root/prior['backup']
+    restored=backup.with_name('restored.pdf')
+    restored.write_bytes(backup.read_bytes())
+    store.execute('INSERT INTO source_uploads VALUES (?,?,?,?,?,?,?,?,?)',
+                  (prior['project'],'restored.pdf',course['id'],prior['job'],prior['hash'],
+                   prior['size'],str(restored.relative_to(store.root)),'owned',prior['updated']))
+    browser.inspect_sources.return_value=[name,'restored.pdf']
+    with pytest.raises(ActionNeeded,match='inventory'):
+        asyncio.run(harness.confirm_removal_review(job['id'],course,browser,approval))
+    restored.write_bytes(b'tampered')
+    with pytest.raises(ActionNeeded,match='backup'):
+        asyncio.run(harness.review_removal(job['id'],course,browser,pending))
+    restored.write_bytes(backup.read_bytes())
+    async def check_sibling(project,source,sha,size):
+        if source=='restored.pdf':raise ActionNeeded('sibling bytes differ')
+    browser.verify_source.side_effect=check_sibling
+    with pytest.raises(ActionNeeded,match='sibling bytes differ'):
+        asyncio.run(harness.review_removal(job['id'],course,browser,pending))
+    browser.verify_source.side_effect=None
+    approval=asyncio.run(harness.review_removal(job['id'],course,browser,pending))
+    assert set(approval['inventory'])=={name,'restored.pdf'}
+    browser.verify_source.assert_awaited_with(job['project'],'restored.pdf',prior['hash'],prior['size'])
     asyncio.run(harness.confirm_removal_review(job['id'],course,browser,approval))
-    assert store.rows('SELECT status FROM source_uploads')==[{'status':'owned'}]
+    assert all(row['status']=='owned' for row in store.rows('SELECT status FROM source_uploads'))
     assert store.rows('SELECT * FROM source_removals')
     assert store.rows("SELECT key FROM settings WHERE key LIKE 'removal_review_%'")
     browser.remove_source.assert_awaited_once()

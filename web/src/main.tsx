@@ -6,7 +6,7 @@ import {api} from './api';
 import {HandoffPanel} from './HandoffPanel';
 
 type Schedule={kind:string,time:string,weekday:number,hours:number,timezone:string};
-type RemovalReview={name:string,operation:string,updated:string,project:string,job:string,release:string};
+type RemovalReview={name:string,operation:string,updated:string,project:string,job:string,release:string,inventory:string[]};
 type Publishing={destination?:string|null,staged_job?:string|null,retry_upload?:string|null,retry_removal?:Pick<RemovalReview,'name'|'operation'|'updated'>|null,eligible:boolean,automatic:boolean,pilot_available:boolean,pilot_upload?:{name:string,status:string}|null,local_release:string|null,verified_release:string|null,last_verified:string|null,staged_count:number|null,pending_release:boolean};
 type Course={publishing?:Publishing,handoff?:{pending:number,total:number,reported:number,removal_pending:number},id:string,name:string,semester:string,enabled:boolean,org_id:string,project:string,schedule:Schedule|null,next_run:string|null,last_check:string|null,local_status:string,cloud_status:string,new_count:number};
 type Run={id:string,course:string,stage:string,status:string,message:string,started:string,changed:number};

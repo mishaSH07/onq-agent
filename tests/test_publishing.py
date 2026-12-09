@@ -9,11 +9,12 @@ def test_storage_retry_uses_replacement_browser_context():
                      get_attribute=AsyncMock(return_value='1 GB of 20 GB used'))
     page = Mock(url=STORAGE_URL, title=AsyncMock(return_value='ChatGPT'),
                 close=AsyncMock())
+    page.locator.return_value.first.is_visible = AsyncMock(return_value=False)
     page.get_by_role.side_effect = lambda role, **kwargs: (
         indicator if role == 'progressbar' else Mock(count=AsyncMock(return_value=0)))
     ctx = Mock(new_page=AsyncMock(return_value=page))
     page.context = ctx
-    browsers = Mock(context=AsyncMock(return_value=ctx))
+    browsers = Mock(context=AsyncMock(return_value=ctx), checkpoint=AsyncMock())
     publisher = Publisher(None, browsers)
     old_page = Mock(context=object(), is_closed=Mock(return_value=False))
     publisher.storage_page = old_page
@@ -36,6 +37,7 @@ def test_delete_click_timeout_remains_uncertain():
     menu = Mock(count=AsyncMock(return_value=1))
     menu.get_by_role.return_value = delete
     page = Mock(url=project+'?tab=sources')
+    page.locator.return_value.first.is_visible = AsyncMock(return_value=False)
     page.get_by_role.return_value = menu
     publisher = Publisher(None, None)
     publisher.verify_source = AsyncMock(return_value=page)
@@ -65,6 +67,7 @@ def test_storage_probe_reports_browser_verification_after_waiting_for_storage():
 
     page = Mock(url="https://chatgpt.com/settings/storage", goto=AsyncMock(), close=AsyncMock(),
                 title=AsyncMock(side_effect=['ChatGPT', 'Just a moment...']))
+    page.locator.return_value.first.is_visible = AsyncMock(return_value=False)
     page.get_by_role.return_value = Mock(
         count=AsyncMock(return_value=0), wait_for=AsyncMock(side_effect=TimeoutError('Storage missing'))
     )
@@ -86,6 +89,7 @@ def test_inline_sources_probe_opens_exact_project_without_clicking():
     sources = project + '?tab=sources'
     marker = Mock(count=AsyncMock(return_value=1), wait_for=AsyncMock())
     page = Mock(url=sources, goto=AsyncMock(), title=AsyncMock(return_value='ChatGPT'))
+    page.locator.return_value.first.is_visible = AsyncMock(return_value=False)
     page.get_by_role.side_effect = lambda role, name, exact: (
         marker if name == 'Add sources' else Mock(count=AsyncMock(return_value=0))
     )
@@ -106,6 +110,7 @@ def test_inline_sources_probe_rejects_different_project():
 
     page = Mock(url='https://chatgpt.com/g/g-p-other/project?tab=sources',
                 goto=AsyncMock(), title=AsyncMock(return_value='ChatGPT'))
+    page.locator.return_value.first.is_visible = AsyncMock(return_value=False)
     page.get_by_role.return_value.count = AsyncMock(return_value=0)
     browsers = SimpleNamespace(context=AsyncMock(return_value=SimpleNamespace(pages=[page])))
     with pytest.raises(ActionNeeded, match='destination'):

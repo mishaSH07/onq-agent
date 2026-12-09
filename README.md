@@ -6,7 +6,7 @@ OnQ Agent is a Windows automation app for Queen's onQ. It collects course materi
 
 Open **OnQ Agent** from the desktop shortcut or run `release\win-unpacked\OnQ Agent.exe`. Keep the entire `win-unpacked` folder together when moving the portable build.
 
-1. Connect onQ and complete sign-in and any two-factor authentication in the dedicated Chrome window.
+1. Connect onQ and complete sign-in, MFA and any human verification yourself in the dedicated Chrome window. Use that window's menu to Exit before syncing.
 2. Default project links are examples. Discover courses and select **Collect this course** for the ones you want the agent to track. **File Library** shows those courses. Deselecting a course keeps its archived materials on disk.
 3. Confirm the saved ChatGPT Project URL for each course in its settings. In **Ready for ChatGPT → ChatGPT Publishing**, open dedicated Chrome to sign in to ChatGPT, then choose **Exit** from that dedicated Chrome window’s menu to release the profile.
 4. Use **Sync all courses** or **Sync now** on a course to collect materials and stage its bundle. If the bundle already exists, use **Queue desktop agent** to stage it for the saved project.
@@ -19,7 +19,7 @@ By default, the agent checks enabled courses at **7 p.m. Toronto time**. Use **A
 
 The agent starts in the Windows system tray at sign-in. Closing the dashboard hides it. Double-click the tray icon or choose **Open OnQ Agent** from its menu to bring it back. The dashboard opens to **Activity** after a scheduled batch finishes, including when the run needs attention.
 
-While the batch runs, the worker opens or reuses dedicated Chrome windows and pages as needed. It opens onQ for collection and opens ChatGPT when there is a staged release to publish to an eligible project. Chrome uses the saved sessions. You may need to sign in or complete browser verification if a session expires. The computer must be awake and the worker running. After sleep or shutdown, the worker can catch up on a missed run when it becomes available.
+While the batch runs, the worker opens or reuses dedicated Chrome windows and pages as needed. It opens onQ for collection and opens ChatGPT when there is a staged release to publish to an eligible project. Chrome uses separate persistent local profiles for onQ and ChatGPT. The worker checkpoints encrypted session cookies after successful authentication checks and at graceful shutdown. Expired sessions, visible CAPTCHA challenges and MFA prompts stop the affected collection or publishing attempt and appear in Activity. A scheduled batch opens Activity and requests a Windows notification when manual authentication is needed. Publishing challenges pause further publishing attempts while remaining courses can still collect. Use Reconnect onQ or Open dedicated Chrome to authenticate yourself, exit that sign-in window, then retry Sync or Resume publishing. Existing originals and staged releases remain available; unchanged originals are not duplicated. Session retention is subject to the service's expiry, revocation and verification policies; a saved profile cannot guarantee unattended authentication after a restart. The computer must be awake and the worker running. After sleep or shutdown, the worker can catch up on a missed run when it becomes available.
 
 ## Publishing and recovery
 

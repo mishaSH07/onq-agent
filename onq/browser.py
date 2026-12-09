@@ -3,6 +3,8 @@ from playwright.async_api import async_playwright
 import json
 import os
 import subprocess
+import time
+from urllib.parse import urlparse
 from pathlib import Path
 
 def chrome_executable():
@@ -51,7 +53,7 @@ class Browsers:
                 import win32crypt
                 saved=json.loads(win32crypt.CryptUnprotectData(session.read_bytes(),None,None,None,0)[1])
                 present={(c['name'],c['domain'],c['path']) for c in await ctx.cookies()}
-                await ctx.add_cookies([c for c in saved.get('cookies',[]) if (c['name'],c['domain'],c['path']) not in present])
+                await ctx.add_cookies([c for c in saved.get('cookies',[]) if (c['name'],c['domain'],c['path']) not in present and (c.get('expires', -1) == -1 or c.get('expires', 0) > time.time())])
             except Exception: pass # Sign-in is the recovery path for invalid/expired state.
         def forget_closed_context():
             if self.contexts.get(service) is ctx:
@@ -60,7 +62,7 @@ class Browsers:
         return ctx
 
     async def login(self,service,project_sources=None):
-        if service=='chatgpt':
+        if service in ('onq', 'chatgpt'):
             existing=self.manual.get(service)
             if existing and existing.poll() is None:
                 raise ActionNeeded('The dedicated normal Chrome sign-in window is already open. Finish sign-in and close it before verifying.')
@@ -70,7 +72,7 @@ class Browsers:
             profile.mkdir(parents=True,exist_ok=True)
             snapshot=self.store.state/'profiles'/('chrome-'+service+'.session')
             if snapshot.exists(): snapshot.replace(snapshot.with_suffix('.before-manual'))
-            self.manual[service]=subprocess.Popen(manual_chrome_command(profile,project_sources or 'https://chatgpt.com/'),
+            self.manual[service]=subprocess.Popen(manual_chrome_command(profile,project_sources or ('https://onq.queensu.ca/d2l/home' if service=='onq' else 'https://chatgpt.com/')),
                 stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             return
         ctx=await self.context(service,True)
@@ -78,20 +80,44 @@ class Browsers:
         await page.goto('https://onq.queensu.ca/d2l/home' if service=='onq' else 'https://chatgpt.com/',wait_until='domcontentloaded')
         await page.bring_to_front()
 
+    async def checkpoint(self, service):
+        """Persist legitimate session cookies locally, encrypted for this Windows user."""
+        ctx = self.contexts.get(service)
+        if os.name != 'nt' or ctx is None:
+            return
+        import win32crypt
+        saved = await ctx.storage_state()
+        encrypted = win32crypt.CryptProtectData(json.dumps(saved).encode(), 'OnQ Agent session', None, None, None, 0)
+        target = self.store.state/'profiles'/('chrome-'+service+'.session')
+        temporary = target.with_suffix('.session.tmp')
+        temporary.write_bytes(encrypted)
+        temporary.replace(target)
+
     async def close(self):
-        for service,ctx in list(self.contexts.items()):
+        for service, ctx in list(self.contexts.items()):
             try:
-                if os.name=='nt':
-                    import win32crypt
-                    saved=await ctx.storage_state()
-                    encrypted=win32crypt.CryptProtectData(json.dumps(saved).encode(),'OnQ Agent session',None,None,None,0)
-                    (self.store.state/'profiles'/('chrome-'+service+'.session')).write_bytes(encrypted)
-                await ctx.close()
-            except Exception: pass
+                await self.checkpoint(service)
+            except Exception:
+                pass  # The persistent Chrome profile remains the primary session store.
+            finally:
+                try: await ctx.close()
+                except Exception: pass
         if self.pw: await self.pw.stop()
 
+
+async def check_challenge(page, service, title=None):
+    title = (await page.title() if title is None else title).lower()
+    if any(s in title for s in ('just a moment', 'verify you are human', 'security verification')) or await page.locator(
+        'iframe[src*="challenges.cloudflare.com"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], #challenge-running'
+    ).first.is_visible():
+        raise SignInNeeded(f'{service} needs manual browser verification. Use Connect / dedicated Chrome, complete verification yourself, exit that dedicated sign-in window, then retry. Collection and staged files are preserved.')
+    if await page.locator('input[autocomplete="one-time-code"], input[name="otc"], #idDiv_SAOTCAS_Title, #idDiv_SAOTCC_Title').first.is_visible():
+        raise SignInNeeded(f'{service} needs manual MFA. Use Connect / dedicated Chrome, complete authentication yourself, exit that dedicated sign-in window, then retry.')
+
+
 async def check_onq(page):
-    if 'onq.queensu.ca' not in page.url or '/d2l/' not in page.url:
-        raise SignInNeeded('Sign in to onQ in the dedicated browser, then retry.')
+    await check_challenge(page, 'onQ')
+    if urlparse(page.url).hostname != 'onq.queensu.ca' or '/d2l/' not in urlparse(page.url).path:
+        raise SignInNeeded('Sign in to onQ in dedicated Chrome, exit that sign-in window, then retry.')
     if await page.locator('input[type=password]').count():
-        raise SignInNeeded('onQ needs sign-in.')
+        raise SignInNeeded('onQ needs sign-in in dedicated Chrome.')

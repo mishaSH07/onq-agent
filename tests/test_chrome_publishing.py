@@ -3,6 +3,7 @@ import asyncio
 import json
 from hashlib import sha256
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from playwright.async_api import async_playwright
@@ -113,7 +114,7 @@ def test_compact_release_through_chrome(tmp_path, fail_before_submission):
                     return SimpleNamespace(pages=[page])
 
                 await context.route('**/*', fixture)
-                publisher = Publisher(store, SimpleNamespace(context=dedicated))
+                publisher = Publisher(store, SimpleNamespace(context=dedicated, checkpoint=AsyncMock()))
                 first = stage(b'# Original compact bundle')
                 old = first['files'][0]['upload_name']
                 assert await harness.publish_release(first['id'],course,publisher,limits) == 2
@@ -184,7 +185,7 @@ def test_upload_waits_for_transfer_before_readback_or_navigation(tmp_path):
                     else:await route.abort()
                 await context.route('**/*',route_fixture)
                 async def dedicated(name):return SimpleNamespace(pages=[page])
-                publisher=Publisher(None,SimpleNamespace(context=dedicated))
+                publisher=Publisher(None,SimpleNamespace(context=dedicated, checkpoint=AsyncMock()))
                 readback=publisher.verify_source_on_page
                 async def checked_readback(*args):
                     assert await page.get_by_role('progressbar',name=path.name,exact=True).count()==0, 'Upload still active before readback'
@@ -223,7 +224,7 @@ def test_source_readback_waits_for_rows_after_sources_control_is_ready():
                 async def dedicated(name):
                     return SimpleNamespace(pages=[page])
 
-                publisher = Publisher(None, SimpleNamespace(context=dedicated))
+                publisher = Publisher(None, SimpleNamespace(context=dedicated, checkpoint=AsyncMock()))
                 await publisher.verify_source(project, 'unrelated.pdf', sha256(b'original').hexdigest(), 8)
             finally:
                 await browser.close()
@@ -280,7 +281,7 @@ def test_first_publication_through_chrome(tmp_path, scenario):
                     return context
 
                 await context.route('**/*', route_fixture)
-                publisher = Publisher(store, SimpleNamespace(context=dedicated))
+                publisher = Publisher(store, SimpleNamespace(context=dedicated, checkpoint=AsyncMock()))
                 if scenario == 'empty':
                     assert await harness.publish_release(job['id'], course, publisher, first=True) == 1
                     assert store.course(course['id'])['verified_publish_project'] == project

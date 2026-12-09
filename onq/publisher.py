@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 from urllib.parse import urlparse
 from playwright.async_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeout
-from .browser import ActionNeeded, SharedBrowserBlocker, SignInNeeded
+from .browser import ActionNeeded, SharedBrowserBlocker, SignInNeeded, check_challenge
 from .store import digest, now
 
 def browser_verification_title(title):
@@ -139,8 +139,10 @@ class Publisher:
         self.storage_page=None
 
     async def require_chatgpt_access(self, page):
-        if browser_verification_title(await page.title()):
+        title = await page.title()
+        if browser_verification_title(title):
             raise SharedBrowserBlocker('Complete browser verification yourself in dedicated Chrome, then retry.')
+        await check_challenge(page, 'ChatGPT', title)
         login_redirect = urlparse(page.url).hostname == 'auth.openai.com'
         if login_redirect or await page.get_by_role('button', name='Log in', exact=True).count():
             raise SignInNeeded('Sign in to ChatGPT in the dedicated browser, then retry.')
@@ -167,6 +169,7 @@ class Publisher:
                 snapshot = await indicator.aria_snapshot()
                 match = re.match(r'^- progressbar "([^"]+)"', snapshot)
                 label = match.group(1) if match else ''
+            await self.browsers.checkpoint('chatgpt')
             return {'max_files': 4, 'max_file_bytes': max_file_bytes,
                     'available_bytes': storage_headroom(label)}
         except PlaywrightTimeout as exc:

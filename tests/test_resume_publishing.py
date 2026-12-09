@@ -435,3 +435,18 @@ def test_dashboard_resume_publishing_uses_isolated_fixtures(setup, monkeypatch):
         finally:
             release.set()
             chrome.close()
+
+
+def test_sync_collects_remaining_courses_after_shared_publishing_challenge(setup):
+    from onq.browser import SharedBrowserBlocker
+    store, courses, service, browser = setup
+    for course in courses:
+        stage(store, course)
+        store.update_course(course['id'], auto_publish_project=project_url(course['project']))
+    service.collector.collect = AsyncMock(return_value=(0, []))
+    browser.source_limits = AsyncMock(side_effect=SharedBrowserBlocker('Manual human verification required'))
+    asyncio.run(service.run(None, 'sync', 'schedule'))
+    assert service.collector.collect.await_count == len(courses)
+    assert browser.source_limits.await_count == 1
+    assert service.scheduled_completion['manual_auth'] == 'Manual human verification required'
+    assert all(store.course(c['id'])['local_status'] == 'Up to date' for c in courses)

@@ -1,6 +1,16 @@
 # OnQ Agent continuation handoff
 
-Updated December 1, 2026, approximately 12:28 a.m. America/Toronto.
+Updated December 8, 2026, America/Toronto.
+
+## Authentication recovery update
+
+Version 0.4.17 keeps the existing local Windows scheduler and dedicated onQ/ChatGPT profiles. Both manual sign-in actions now open normal dedicated Chrome; complete authentication yourself and use its menu to Exit before retrying. The worker detects visible CAPTCHA/MFA, redirects, expired responses and authentication HTML, checkpoints DPAPI-encrypted session cookies after successful authentication checks, and filters expired snapshot cookies. Shutdown always closes the browser even if saving fails.
+
+A scheduled authentication blocker opens Activity and requests a Windows notification. A collection sign-in blocker prevents repeated collection attempts in that batch; a shared publishing blocker pauses further publishing while other selected courses can still collect and stage. The next scheduled/manual run can resume normally. Original deduplication, fresh bundle naming, staged-job recovery and publication safeguards remain intact.
+
+Read-only live checks authenticated onQ in two independent processes with the existing profile. ChatGPT still requested human verification; that check stopped without challenge interaction or remote file changes. Use Ready for ChatGPT / Open dedicated Chrome, complete verification yourself, Exit, then Resume publishing. Do not recollect merely to retry publishing. Server expiry/revocation, future CAPTCHA and MFA cannot be prevented by profile persistence; an actual Windows reboot was not performed.
+
+The historical publishing/ownership checkpoint below is not a current inventory claim; recheck it before recovery operations.
 
 ## Start here
 
@@ -12,12 +22,12 @@ Before continuing, check Git status, fetch the remote, compare `HEAD` with `orig
 
 ## Installed version and deployment
 
-- Current source and running app version: **0.4.16**, desktop protocol 2.
-- Installed portable app: `release/wait-for-transfer/win-unpacked/OnQ Agent.exe` inside the actual checkout. The worker runs from that package's `resources/worker/onq-worker.exe`.
+- Current source and running app version: **0.4.17**, desktop protocol 2.
+- Installed portable app: `release/auth-session-recovery/win-unpacked/OnQ Agent.exe` inside the actual checkout. The worker runs from that package's `resources/worker/onq-worker.exe`.
 - Both the existing desktop shortcut and Windows startup shortcut point to this package. The startup shortcut retains `--background`.
 - Health/dashboard: `http://127.0.0.1:8765`. At this checkpoint the worker was idle.
 - Source, installed package, and live state are separate. Editing source or pushing GitHub does not update the installed worker.
-- The previous tested 0.4.15 package remains at `release/retry-partial-upload/win-unpacked` for rollback. Obsolete older packages and temporary build/cache folders were moved to a separate local build archive during the December 1 cleanup; they were not permanently deleted. Only the current and rollback packages remain under `release/`. Before upgrading, wait for idle and use the normal local shutdown action. Preserve the worker lock, course archive, profile, approvals, settings, and upload/removal journals.
+- The previous tested 0.4.16 package remains at `release/wait-for-transfer/win-unpacked` for rollback; the older 0.4.15 package also remains at `release/retry-partial-upload/win-unpacked` for rollback. Obsolete older packages and temporary build/cache folders were moved to a separate local build archive during the December 1 cleanup; they were not permanently deleted. Only the current and rollback packages remain under `release/`. Before upgrading, wait for idle and use the normal local shutdown action. Preserve the worker lock, course archive, profile, approvals, settings, and upload/removal journals.
 
 ## Latest live publishing state
 

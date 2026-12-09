@@ -222,6 +222,9 @@ class Service:
                 except Exception as e: self.store.finish_run(rid,'action-needed',str(e)[:500])
                 finally: self.active=None
                 return
+            collection_blocker = None
+            publishing_blocker = None
+            manual_auth = None
             for c in courses:
                 rid=self.store.start_run(c['id'],mode); self.active={'course':c['name'],'stage':mode}
                 changed=0; problems=[]; local_ok=False; interrupted=False
@@ -256,6 +259,8 @@ class Service:
                         self.store.finish_run(rid,'success',f'Verified release in project with {count} visible Sources.')
                         continue
                     if mode=='sync':
+                        if collection_blocker:
+                            raise SignInNeeded(collection_blocker)
                         self.store.update_course(c['id'],local_status='Collecting')
                         changed,problems=await self.collector.collect(c)
                     if mode in ('sync','build'):
@@ -270,6 +275,8 @@ class Service:
                         harness = HarnessJobs(self.store)
                         job = await asyncio.to_thread(harness.enqueue, c, trigger)
                         if job and self.automatic_publishing(c):
+                            if publishing_blocker:
+                                raise SharedBrowserBlocker(publishing_blocker)
                             count = await self.publish_job(c, harness, job) if job['status'] != 'verified' else None
                             if count is None:
                                 self.store.update_course(c['id'], cloud_status='Verified')
@@ -288,6 +295,11 @@ class Service:
                     if mode=='sync': self.store.update_course(c['id'],next_run=now())
                     raise
                 except (SignInNeeded,ActionNeeded) as e:
+                    if isinstance(e, (SignInNeeded, SharedBrowserBlocker)):
+                        manual_auth = str(e)
+                        if mode == 'sync':
+                            if local_ok: publishing_blocker = str(e)
+                            else: collection_blocker = str(e)
                     status='Sign-in needed' if isinstance(e,SignInNeeded) else 'Action needed'
                     field='cloud_status' if local_ok or mode in ('publish','verify','pilot') else 'local_status'
                     self.store.update_course(c['id'],**{field:status})
@@ -305,6 +317,7 @@ class Service:
             if mode == 'sync' and trigger == 'schedule' and courses:
                 self.scheduled_completion = {
                     'id': uuid4().hex, 'finished': now(), 'courses': len(courses),
+                    'manual_auth': manual_auth,
                 }
 
     async def loop(self):

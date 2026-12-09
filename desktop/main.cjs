@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, Menu, nativeImage, shell, Tray } = require('electron');
+const { app, BrowserWindow, dialog, Menu, nativeImage, shell, Tray, Notification } = require('electron');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { workerCommand, allowedNavigation, newScheduledCompletion } = require('./runtime.cjs');
@@ -97,6 +97,10 @@ async function pollScheduledCompletion() {
     if (!quitting && newScheduledCompletion(completion, lastCompletion, started)) {
       lastCompletion = completion.id;
       openDashboard(true);
+      if (completion.manual_auth && Notification.isSupported()) {
+        new Notification({ title: 'OnQ Agent: manual authentication required',
+          body: 'Open Activity, then use dedicated Chrome to complete sign-in, MFA or human verification. Retry after signing in.' }).show();
+      }
     }
   } catch {
     // An unavailable worker may be restarting. Check again on the next poll.

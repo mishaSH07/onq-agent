@@ -14,6 +14,24 @@ from .store import classify
 
 BASE='https://onq.queensu.ca'
 
+
+def authentication_html(data):
+    soup = BeautifulSoup(data, 'html.parser')
+    return bool(soup.select_one(
+        'input[type=password], input[autocomplete=one-time-code], input[name=otc], '
+        'iframe[src*=recaptcha], iframe[src*=hcaptcha], iframe[src*="challenges.cloudflare.com"], '
+        '#challenge-running, #idDiv_SAOTCAS_Title, #idDiv_SAOTCC_Title'
+    ) or any(marker in (soup.title.get_text().lower() if soup.title else '') for marker in (
+        'sign in to your account', 'verify you are human', 'just a moment', 'security verification'
+    )))
+
+
+async def check_auth_response(response):
+    if response.status == 401 or urlparse(response.url).hostname != 'onq.queensu.ca':
+        raise SignInNeeded('onQ session expired. Use Connect to authenticate manually, then retry.')
+    if 'text/html' in response.headers.get('content-type', '').lower() and authentication_html(await response.body()):
+        raise SignInNeeded('onQ requires manual sign-in, MFA or browser verification. Use Connect, complete authentication yourself, then retry.')
+
 def semester(name):
     m=re.search(r'\b([FWS])(?:all|inter|ummer)?\s*(\d{2,4})\b',name,re.I)
     if m:
@@ -38,6 +56,10 @@ class Collector:
         await self.page.goto(BASE+'/d2l/home',wait_until='domcontentloaded')
         await check_onq(self.page)
         response=await self.ctx.request.get(BASE+'/d2l/api/versions/')
+        await check_auth_response(response)
+        if not response.ok:
+            raise ActionNeeded(f'onQ version discovery returned HTTP {response.status}. Retry when available.')
+        self.versions = {}
         if response.ok:
             try:
                 versions=await response.json()
@@ -46,16 +68,18 @@ class Collector:
                     if choices:
                         self.versions[p['ProductCode']]=max((str(v.get('Version',v)) if isinstance(v,dict) else str(v) for v in choices),key=lambda v:tuple(map(int,v.split('.'))))
                     elif p.get('LatestVersion'): self.versions[p['ProductCode']]=p['LatestVersion']
-            except (ValueError,KeyError,TypeError): pass
+            except (ValueError,KeyError,TypeError):
+                raise SignInNeeded('onQ returned an authentication or verification page. Use Connect to authenticate manually, then retry.')
+        await self.browsers.checkpoint('onq')
 
     async def api(self,product,path):
         version=self.versions.get(product)
         if not version: raise ActionNeeded(f'onQ did not expose the {product} API version. Browser export is required.')
         r=await self.ctx.request.get(f'{BASE}/d2l/api/{product}/{version}/{path}',timeout=60000)
-        if r.status==401 or 'login.microsoftonline' in r.url: raise SignInNeeded('onQ session expired. Sign in and retry.')
+        await check_auth_response(r)
         if not r.ok: raise ActionNeeded(f'onQ section returned HTTP {r.status}: {path}')
         try: return await r.json()
-        except Exception as e: raise ActionNeeded('onQ returned a sign-in page or unsupported response; reconnect before retrying.') from e
+        except Exception as e: raise SignInNeeded('onQ returned a sign-in or verification page; reconnect manually before retrying.') from e
 
     async def discover(self):
         await self.connect()
@@ -122,11 +146,16 @@ class Collector:
                 self.store.issue(c,key,title,target,'external','Redirects to an external service; original not downloaded.')
                 return False
             r=await self.ctx.request.get(target,timeout=120000,max_redirects=0)
-        if r.status==401: raise SignInNeeded('onQ session expired during download.')
+        if r.status == 401 and same_onq: raise SignInNeeded('onQ session expired during download.')
+        html_data = None
+        if same_onq and 'text/html' in r.headers.get('content-type', '').lower():
+            html_data = await r.body()
+            if authentication_html(html_data):
+                raise SignInNeeded('onQ requires manual sign-in, MFA or browser verification. Use Connect to authenticate, then retry.')
         if not r.ok:
             self.store.issue(c,key,title,url,'unavailable',f'Download returned HTTP {r.status}; earlier versions preserved.')
             return False
-        data=await r.body()
+        data=html_data if html_data is not None else await r.body()
         changed=0
         category=classify(title+' '+url)
         if category=='course-info' and parent_category: category=parent_category
@@ -137,8 +166,6 @@ class Collector:
         if m: name=unquote(m[1])
         if 'text/html' in ct:
             soup=BeautifulSoup(data,'html.parser')
-            if soup.select_one('input[type=password]') or 'Sign in to your account' in soup.get_text():
-                raise SignInNeeded('onQ returned a sign-in page instead of course material.')
             # Archive exact HTML bytes. Bundle conversion happens separately.
             name=Path(name).stem+'.html'
             if depth<3:

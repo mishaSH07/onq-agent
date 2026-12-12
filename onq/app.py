@@ -16,6 +16,7 @@ from .version import PROTOCOL_VERSION,APP_VERSION
 from .handoff import Handoff
 from .migration import review_migration
 from .harness_jobs import HarnessJobs
+from .current_bundles import CurrentBundles
 from .publishing_pilot import PILOT_PROJECT, check_pilot_course, pilot_upload_status, review_pilot_upload
 from .browser import chrome_executable
 import subprocess
@@ -26,6 +27,9 @@ handoff=Handoff(store)
 
 @asynccontextmanager
 async def lifespan(app):
+    for saved, exc in await asyncio.to_thread(CurrentBundles(store).reconcile):
+        rid=store.start_run(saved['id'], 'current-bundles')
+        store.finish_run(rid, 'error', f'Current bundle refresh needs review: {str(exc)[:400]}')
     service.scheduler=asyncio.create_task(service.loop())
     yield
     await service.close()

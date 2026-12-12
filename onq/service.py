@@ -7,6 +7,7 @@ from .collector import Collector
 from .publisher import Publisher, project_url, retry_read
 from .scheduling import next_run
 from .bundles import build
+from .current_bundles import CurrentBundles
 from .handoff import Handoff
 from .harness_jobs import HarnessJobs
 from .publishing_pilot import run_pilot
@@ -266,6 +267,7 @@ class Service:
                     if mode in ('sync','build'):
                         self.active={'course':c['name'],'stage':'Building bundles'}
                         release,_=await asyncio.to_thread(build,self.store,c,refresh=mode=='sync')
+                        await asyncio.to_thread(CurrentBundles(self.store).refresh_course, c, trigger)
                         local_ok=True
                         self.store.update_course(c['id'],last_check=now(),new_count=changed,
                             local_status='Updated with coverage notes' if problems else 'Up to date',cloud_status='Pending upload')

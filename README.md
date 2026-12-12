@@ -41,8 +41,11 @@ The default archive is the Windows Documents folder under `onQ Library`. Existin
 
 - **Originals** stores immutable revisions, retrieval dates, and source URLs.
 - **Project Bundles** stores PDF and Markdown releases with a source inventory and page mappings.
+- **Current Bundles** contains permanent, readable course folders with the exact compact PDF/Markdown filenames and bytes prepared for ChatGPT Sources. Sync and build refresh them before browser publishing; startup reconciles existing releases, including disabled courses, without collection. Pin these course folders in Explorer. Completed courses keep their latest files. Metadata and recovery copies stay outside these folders.
 - **Harness Queue** stores staged publishing snapshots. **Upload Queue** stores copies prepared for manual upload.
 - **Converted** caches Office-derived PDFs. Word and PowerPoint conversion uses installed Office with macros disabled. Notebook and code content is exported as text.
+
+Current folder replacement verifies complete copies before swapping directories. Failed collection or generation keeps the previous files; interrupted replacement recovers at startup. Windows can briefly report the path unavailable during the two directory renames. Unrelated files are preserved; an edited managed file or a conflicting user filename blocks replacement for review. Copies deliberately isolate editable upload files from immutable archives and work with OneDrive without requiring links. If unrelated files were copied during replacement, additional recovery copies remain under `_current-bundles`, outside the upload view. Keep user documents elsewhere if you want the visible folder to contain only upload files.
 
 The collector uses the authenticated onQ session for course-content reads. It reports unavailable materials and external resources in coverage notes. Dedicated Chrome session snapshots are encrypted for the Windows user using DPAPI. The local service binds to loopback and restricts mutations to the local dashboard.
 

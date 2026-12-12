@@ -562,9 +562,10 @@ class HarnessJobs:
         stamp = local_time.strftime('%m-%d-%Y-') + local_time.strftime('%I.%M%p').lstrip('0')
         prefix = 'onqa-pilot' if c['id'].startswith('pilot') else ''.join(safe(c['name']).split())[:40]
         reserved_names = {f['upload_name'] for f in previous_files if f.get('upload_name')}
-        reserved_names.update(row['name'] for row in self.store.rows(
-            'SELECT name FROM source_uploads WHERE project=?', (project_url(c['project']),)
-        ))
+        if c.get('project'):
+            reserved_names.update(row['name'] for row in self.store.rows(
+                'SELECT name FROM source_uploads WHERE project=?', (project_url(c['project']),)
+            ))
         source_root=(self.store.root/release['path']).resolve()
         if not source_root.is_relative_to(self.store.root):raise ValueError('Bundle is outside the library')
         max_bytes = int(self.store.setting('max_pdf_mb')) * 1024 * 1024
